@@ -1,0 +1,29 @@
+{
+  "name": "programacion-bodega",
+  "version": "0.1.0",
+  "private": true,
+  "description": "API de programación y ejecución de actividades de Genika",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1188.0",
+    "cors": "2.8.6",
+    "date-holidays": "3.26.5",
+    "express": "5.3.0",
+    "express-rate-limit": "8.7.6",
+    "helmet": "8.3.1",
+    "jsonwebtoken": "9.0.3",
+    "luxon": "3.7.2",
+    "mongoose": "9.13.4",
+    "multer": "2.5.0",
+    "mysql2": "3.24.6",
+    "sharp": "0.35.6",
+    "zod": "4.6.7"
+  }
+}
