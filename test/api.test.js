@@ -75,7 +75,12 @@ before(async () => {
   wms = createHttpServer((req, res) => {
     const authorized = [tokens.supervisor, tokens.admin].some(jwt => req.headers.authorization === 'Bearer ' + jwt)
     const url = new URL(req.url, 'http://localhost')
-    const people = url.searchParams.get('area') === 'bodega' ? roster : ['servicios']
+    const area = url.searchParams.get('area')
+    const people = {
+      bodega: roster,
+      servicios_generales: ['servicios'],
+      residuos_industriales: ['operador-residuos'],
+    }[area] ?? []
     res.writeHead(authorized && url.pathname === '/api/usuario/operadores-programacion' ? 200 : 403, {
       'Content-Type': 'application/json',
     })
@@ -318,6 +323,37 @@ test('restringe las maestras por área y conserva el nombre histórico', async (
   await post('/api/actividades', 'supervisor', { area: 'bodega', maestraId: item._id, dia: today() }, 400)
   assert.equal((await call(route(task._id), 200, { role: 'operator' })).nombre, 'Inspeccionar zona')
   await call(route(task._id), 404, { role: 'services' })
+})
+
+test('separa los permisos, la maestra y el directorio de Residuos Industriales', async () => {
+  const area = 'residuos_industriales'
+  const bearer = token('operador-residuos', { programacionResiduosIndustrialesOperador: true })
+  const perfil = await call('/api/mi-perfil', 200, { bearer })
+  assert.deepEqual(perfil.areas, [{ area, roles: ['Operador'] }])
+
+  const nombre = 'Clasificar material'
+  const bodega = await master(nombre)
+  const residuos = await master(nombre, null, area)
+  assert.notEqual(residuos._id, bodega._id)
+  const maestras = await call(`/api/maestras?area=${area}`, 200, { bearer })
+  assert.deepEqual(maestras.map(item => item._id), [residuos._id])
+  await call(`/api/maestras?area=${area}`, 403, { role: 'operator' })
+  await call('/api/maestras?area=bodega', 403, { bearer })
+
+  const body = {
+    area, maestraId: residuos._id, dia: DateTime.fromISO(today()).plus({ days: 1 }).toISODate(), hora: '14:00',
+  }
+  const wrong = await post('/api/actividades', 'admin', { ...body, asignadoA: 'operador' }, 400)
+  assert.equal(wrong.code, 'OPERADOR_NO_HABILITADO')
+  const actividad = await post('/api/actividades', 'admin', { ...body, asignadoA: 'operador-residuos' }, 201)
+  try {
+    assert.equal(actividad.area, area)
+    assert.equal(actividad.horaAviso, '14:00')
+    await call(route(actividad._id), 200, { bearer })
+    await call(route(actividad._id), 404, { role: 'operator' })
+  } finally {
+    await Actividad.deleteOne({ _id: actividad._id })
+  }
 })
 
 test('no duplica una rutina y preserva las reprogramaciones ante reintentos', async () => {

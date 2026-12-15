@@ -3,7 +3,7 @@ const { DateTime } = require('luxon')
 const { HttpError } = require('./errors')
 
 const ZONE = 'America/Bogota'
-const areas = ['bodega', 'servicios_generales']
+const areas = ['bodega', 'servicios_generales', 'residuos_industriales']
 const area = z.enum(areas)
 const objectId = z.string().regex(/^[a-f0-9]{24}$/i)
 const personalId = z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/)

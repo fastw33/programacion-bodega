@@ -5,6 +5,7 @@ const { areas, personalId } = require('../shared/validation')
 const permissionPrefixes = {
   bodega: 'programacionBodega',
   servicios_generales: 'programacionServiciosGenerales',
+  residuos_industriales: 'programacionResiduosIndustriales',
 }
 
 function parsePermissions(value) {
