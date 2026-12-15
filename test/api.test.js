@@ -413,6 +413,81 @@ test('la agenda lista las tareas programadas y recurrentes al aplicar el filtro 
   }
 })
 
+test('consulta los horarios por HTTP con el JWT de la sesión y mantiene el tablero disponible si falla esa API', async () => {
+  const persona = 'horario-por-api'
+  const dia = today()
+  const maestra = await master('Actividad de horario por API')
+  const registro = await Actividad.create({
+    maestraId: maestra._id, nombre: maestra.nombre, area: 'bodega', origen: 'programada',
+    dia, asignadoA: persona, creadoPor: 'prueba',
+  })
+  let responder = true
+  let consulta
+  const control = createHttpServer((req, res) => {
+    consulta = { ruta: req.url, metodo: req.method, authorization: req.headers.authorization }
+    res.writeHead(responder ? 200 : 401, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(responder ? [
+      { documento: persona, horario_int: '08:00:00', horario_off: '17:00:00' },
+      { documento: 'otro-personal', horario_int: '09:00:00', horario_off: '18:00:00' },
+    ] : { detail: 'Sin acceso' }))
+  }).listen(0, '127.0.0.1')
+  await once(control, 'listening')
+  const testApp = createApp({
+    ...config, WMS_API_URL: undefined,
+    CONTROL_INGRESOS_API_URL: `http://127.0.0.1:${control.address().port}/`,
+  }, { storage: {}, ready: () => true }).listen(0, '127.0.0.1')
+  await once(testApp, 'listening')
+
+  const authorization = `Bearer ${tokens.supervisor}`
+  const url = `http://127.0.0.1:${testApp.address().port}/api/rendimiento/datos?area=bodega&desde=${dia}&hasta=${dia}&responsable=${persona}`
+  try {
+    const conectado = await fetch(url, { headers: { Authorization: authorization } })
+    assert.equal(conectado.status, 200)
+    const { data } = await conectado.json()
+    assert.deepEqual(consulta, { ruta: '/app/personal', metodo: 'GET', authorization })
+    assert.equal(data.estadoHorarios, 'disponible')
+    assert.equal(data.resumen.conHorario, 1)
+    assert.deepEqual(data.personas.map(item => item._id), [persona])
+
+    responder = false
+    const sinHorarios = await fetch(url, { headers: { Authorization: authorization } })
+    assert.equal(sinHorarios.status, 200)
+    assert.equal((await sinHorarios.json()).data.estadoHorarios, 'no_disponible')
+  } finally {
+    await Promise.all([
+      new Promise(resolve => testApp.close(resolve)),
+      new Promise(resolve => control.close(resolve)),
+      Actividad.deleteOne({ _id: registro._id }),
+    ])
+  }
+})
+
+test('lista una semana completa de actividades propias sin mezclar áreas, fechas ni personas', async () => {
+  const area = 'servicios_generales'
+  const maestra = await master('Agenda de siete días', null, area)
+  const base = DateTime.fromISO(today(), { zone: 'America/Bogota' })
+  const day = offset => base.plus({ days: offset }).toISODate()
+  const fixtures = [
+    { offset: 0 }, { offset: 1 }, { offset: 7, origen: 'rutina' }, { offset: 8 },
+    { offset: 2, asignadoA: 'otro' }, { offset: 3, area: 'bodega' },
+    { offset: 4, estado: 'cancelada' }, { offset: 5, origen: 'imprevista' },
+  ]
+  const records = await Actividad.insertMany(fixtures.map(({ offset, ...extra }) => ({
+    maestraId: maestra._id, nombre: maestra.nombre, area, dia: day(offset),
+    origen: 'programada', creadoPor: 'prueba', asignadoA: 'servicios', ...extra,
+  })))
+  const url = `/api/actividades?area=${area}&soloMias=true&soloProgramadas=true&estado=pendiente`
+  try {
+    const result = await call(`${url}&desde=${day(1)}&hasta=${day(7)}`, 200, { role: 'services' })
+    assert.deepEqual(result.filter(row => row.maestraId === maestra._id).map(row => row._id),
+      [records[1].id, records[2].id])
+    await call(`${url}&desde=${day(7)}&hasta=${day(1)}`, 400, { role: 'services' })
+    await call(`${url}&dia=${day(1)}&desde=${day(1)}`, 400, { role: 'services' })
+  } finally {
+    await Actividad.deleteMany({ _id: { $in: records.map(row => row._id) } })
+  }
+})
+
 test('seguimiento combina las áreas autorizadas, prioriza el trabajo en curso y pagina el día', async () => {
   const dia = DateTime.fromISO(today(), { zone: 'America/Bogota' })
   const ayer = dia.minus({ days: 1 }).toISODate()

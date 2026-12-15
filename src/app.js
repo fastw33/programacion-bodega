@@ -51,7 +51,11 @@ function createApp(config, { storage, ready }) {
   app.get('/api/mi-perfil', (req, res) => res.json({ data: profile(req.actor) }))
   app.use('/api/maestras', maestrasRouter(limits))
   app.use('/api/actividades', actividadesRouter(limits, config, storage))
-  app.use('/api/rendimiento', rendimientoRouter(limits, createControlIngresos(config.CONTROL_INGRESOS_DB_ENV), config.WMS_API_URL))
+  const consultarHorarios = createControlIngresos({
+    apiUrl: config.CONTROL_INGRESOS_API_URL,
+    archivo: config.CONTROL_INGRESOS_DB_ENV,
+  })
+  app.use('/api/rendimiento', rendimientoRouter(limits, consultarHorarios, config.WMS_API_URL))
   app.use((req, res, next) => next(notFound()))
   app.use(handleError)
   return app

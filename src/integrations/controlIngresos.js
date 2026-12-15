@@ -5,11 +5,44 @@ const mysql = require('mysql2/promise')
 
 const horaValida = /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/
 
-function createControlIngresos(archivo) {
-  return async function consultarHorarios(ids) {
+function agregarHorarios(horarios, filas, ids) {
+  const documentos = new Set(ids)
+  for (const fila of filas) {
+    if (fila?.documento == null) continue
+    const documento = String(fila.documento).trim()
+    if (!documentos.has(documento) || !horaValida.test(fila.horario_int) ||
+        !horaValida.test(fila.horario_off) || fila.horario_int === fila.horario_off) continue
+    horarios.set(documento, { entrada: fila.horario_int, salida: fila.horario_off })
+  }
+}
+
+function createControlIngresos({ apiUrl, archivo }) {
+  return async function consultarHorarios(ids, authorization) {
     const horarios = new Map()
-    if (!archivo) return { estado: 'sin_configurar', horarios }
+    if (!apiUrl && !archivo) return { estado: 'sin_configurar', horarios }
     if (!ids.length) return { estado: 'disponible', horarios }
+    if (apiUrl) {
+      if (!authorization) return { estado: 'no_disponible', horarios }
+      try {
+        const url = apiUrl.replace(/\/+$/, '') + '/app/personal'
+        const response = await fetch(url, {
+          headers: { authorization, Accept: 'application/json' },
+          redirect: 'error',
+          signal: AbortSignal.timeout(4000),
+        })
+        if (!response.ok) {
+          await response.body?.cancel()
+          return { estado: 'no_disponible', horarios }
+        }
+        const filas = await response.json()
+        if (!Array.isArray(filas)) return { estado: 'no_disponible', horarios }
+        agregarHorarios(horarios, filas, ids)
+        return { estado: 'disponible', horarios }
+      } catch {
+        return { estado: 'no_disponible', horarios: new Map() }
+      }
+    }
+
     let conexion
     try {
       const env = parseEnv(await readFile(resolve(__dirname, '../../', archivo), 'utf8'))
@@ -24,14 +57,9 @@ function createControlIngresos(archivo) {
       await conexion.query({ sql: 'START TRANSACTION READ ONLY', timeout: 4000 })
       for (let offset = 0; offset < ids.length; offset += 500) {
         const lote = ids.slice(offset, offset + 500)
-        const exactos = new Set(lote)
         const sql = `SELECT documento, horario_int, horario_off FROM personal WHERE documento IN (${lote.map(() => '?').join(',')})`
         const [filas] = await conexion.execute({ sql, timeout: 4000 }, lote)
-        for (const fila of filas) {
-          const id = String(fila.documento).trim()
-          if (!exactos.has(id) || !horaValida.test(fila.horario_int) || !horaValida.test(fila.horario_off) || fila.horario_int === fila.horario_off) continue
-          horarios.set(id, { entrada: fila.horario_int, salida: fila.horario_off })
-        }
+        agregarHorarios(horarios, filas, lote)
       }
       await conexion.rollback()
       return { estado: 'disponible', horarios }

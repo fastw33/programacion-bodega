@@ -37,6 +37,7 @@ const schema = z.object({
   WMS_JWT_ISSUER: optional,
   WMS_JWT_AUDIENCE: optional,
   WMS_API_URL: optional,
+  CONTROL_INGRESOS_API_URL: optional,
   CONTROL_INGRESOS_DB_ENV: optional,
   CORS_ORIGINS: z.string().transform(csv).refine(value => value.length > 0),
   TRUST_PROXY: z.string().optional().transform(csv),
@@ -104,6 +105,7 @@ function readConfig(env = process.env) {
     parseUrl(config.S3_ENDPOINT, 'S3_ENDPOINT', production, allowS3Http)
   }
   if (config.WMS_API_URL) parseUrl(config.WMS_API_URL, 'WMS_API_URL', production)
+  if (config.CONTROL_INGRESOS_API_URL) parseUrl(config.CONTROL_INGRESOS_API_URL, 'CONTROL_INGRESOS_API_URL', production)
   if (config.NOTIFICATIONS_URL) parseUrl(config.NOTIFICATIONS_URL, 'NOTIFICATIONS_URL', production)
 
   return Object.freeze({

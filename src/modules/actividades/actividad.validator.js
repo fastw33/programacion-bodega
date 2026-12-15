@@ -45,10 +45,14 @@ const list = z.strictObject({
   ...paging,
   area,
   dia: date.optional(),
+  desde: date.optional(),
+  hasta: date.optional(),
   soloMias: z.enum(['true', 'false']).default('false'),
   soloProgramadas: z.enum(['true', 'false']).default('false'),
   estado: z.enum([...states, 'sin_asignar']).optional(),
 })
+  .refine(({ dia, desde, hasta }) => !dia || (!desde && !hasta), { path: ['dia'] })
+  .refine(({ desde, hasta }) => !desde || !hasta || desde <= hasta, { path: ['hasta'] })
 const personalPaging = {
   pagina: z.coerce.number().int().min(1).default(1),
   limite: paging.limite.default(30),

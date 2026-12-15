@@ -103,7 +103,9 @@ async function list(actor, input) {
     Object.assign(filtro, { estado: 'pendiente', asignadoA: null })
   } else if (input.estado) filtro.estado = input.estado
   if (input.dia) filtro.dia = input.dia
-  else filtro.$or = [{ dia: today() }, { estado: { $in: OPEN } }]
+  else if (input.desde || input.hasta) {
+    filtro.dia = { ...(input.desde && { $gte: input.desde }), ...(input.hasta && { $lte: input.hasta }) }
+  } else filtro.$or = [{ dia: today() }, { estado: { $in: OPEN } }]
   const records = await Actividad.find(filtro).sort({ dia: 1, hora: 1, _id: 1 })
     .skip((input.pagina - 1) * input.limite).limit(input.limite)
   return records.map(record => output(record))
