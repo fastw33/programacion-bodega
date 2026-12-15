@@ -53,3 +53,26 @@ La interfaz debe enviar `POST /cierre` al capturar la foto. El servidor guarda e
 - **Horarios.** Configure `CONTROL_INGRESOS_DB_ENV` con la ruta del archivo de configuración de la base de Control de Ingresos. La API cruza el `id_personal` de WMS con el documento de Control de Ingresos y consulta los horarios en una transacción de solo lectura.
 
 En el portal, configure `VITE_PROGRAMACION_BODEGA_API_URL` antes de compilar. El valor de Docker por defecto es `/programacion-bodega-api/api`. Configure el proxy que atiende el portal para enviar `/programacion-bodega-api/` a esta API quitando ese prefijo, de modo que `/programacion-bodega-api/api/mi-perfil` llegue como `/api/mi-perfil`.
+
+## Despliegue en QA y producción
+
+Use Node.js 24 y una configuración independiente por ambiente. En Coolify seleccione el build pack **Dockerfile**, el puerto interno `3048` y el health check HTTP `/health`. Tome como base [`.env.deploy.example`](.env.deploy.example) y agregue sus variables en **Runtime**. Para instalar sin contenedor, puede guardar la configuración como `.env` en el directorio de la API y usar `HOST=127.0.0.1` si el proxy corre en el mismo host. Guarde los secretos del backend en el servidor o en el gestor de secretos del servicio. Solo la URL pública del módulo se configura con el prefijo `VITE_`.
+
+| Variable | Valor para cada ambiente |
+| --- | --- |
+| `NODE_ENV` | `production` tanto en QA publicado como en producción. |
+| `HOST`, `PORT` | `127.0.0.1:3048` si el proxy corre en el mismo host que la API. Si la red privada del servicio requiere escuchar en todas las interfaces, use `HOST=0.0.0.0` y mantenga el puerto de la API accesible solo al proxy. Si ambos ambientes comparten host, asigne un puerto distinto a cada uno. |
+| `MONGODB_URI` | URI completa con `programacion_bodega` en producción y una base independiente en QA. Use una cuenta exclusiva para esa base. `authSource` corresponde a la base donde se creó el usuario. Codifique los caracteres especiales del usuario o la contraseña para incluirlos en la URI. |
+| `WMS_JWT_SECRET`, `WMS_API_URL` | El valor exacto de `JWT_SECRET` del WMS de ese ambiente y su URL HTTPS terminada en `/api`. El WMS actual emite tokens sin `iss` ni `aud`, así que los campos `WMS_JWT_ISSUER` y `WMS_JWT_AUDIENCE` quedan vacíos. |
+| `CORS_ORIGINS`, `TRUST_PROXY` | Orígenes HTTPS del portal, separados por comas y sin rutas, e IP o CIDR de confianza de los proxies. El proxy debe reenviar el protocolo HTTPS mediante `X-Forwarded-Proto`. |
+| `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_FORCE_PATH_STYLE` | Bucket privado por ambiente para fotos. Para MinIO configure `S3_FORCE_PATH_STYLE=true` y el endpoint HTTPS de la API S3, que suele escuchar en el puerto 9000 detrás del proxy. En producción se requiere HTTPS para el endpoint. Si el proveedor no asigna un rol, inyecte `AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY`, con `AWS_SESSION_TOKEN` si corresponde. La cuenta necesita permisos para guardar, leer y eliminar objetos en el bucket. |
+| `CONTROL_INGRESOS_DB_ENV` | Ruta al archivo de la conexión MySQL de lectura de ese ambiente para consultar horarios. Admite `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` y `DB_PASSWORD`. |
+| `NOTIFICATIONS_URL`, `NOTIFICATIONS_TOKEN` | URL HTTPS completa de `/tikets/notifications/system` y token firmado y vigente que acepte TareasYProyectos del mismo ambiente. Configure el par para habilitar recordatorios. |
+
+Desde el directorio de la API puede validar la configuración antes de arrancar, con las mismas variables que tendrá el servicio. El comando solo muestra el estado o los nombres de variables que requieren corrección.
+
+```sh
+node -e "const {loadProjectEnv,readConfig}=require('./src/config/env');loadProjectEnv();readConfig();console.log('Configuración válida')"
+```
+
+Para instalar sin contenedor, ejecute `npm ci --omit=dev` y `npm start`. Publique las rutas de directorio y permisos del WMS del mismo ambiente antes de habilitar el módulo en el portal. Si la API tiene su propio dominio en Coolify, compile el portal con `VITE_PROGRAMACION_BODEGA_API_URL=https://programacion-api.example.invalid/api`. Compruebe que `GET /health` en el dominio de la API o `GET /programacion-bodega-api/health` a través del proxy del portal devuelve `200` con `{"status":"ok"}`. Desde el portal, inicie una sesión de prueba de WMS, confirme que el módulo consulta `/api/mi-perfil` y el directorio de operadores, y complete una tarea de prueba con foto. Si hay recordatorios configurados, verifique la entrega con una cuenta de prueba.

@@ -1,0 +1,6 @@
+*
+!.npmrc
+!package.json
+!package-lock.json
+!src/
+!src/**
