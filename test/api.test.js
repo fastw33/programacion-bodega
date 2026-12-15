@@ -15,6 +15,7 @@ const { DateTime } = require('luxon')
 const { readConfig } = require('../src/config/env')
 const { connectDb } = require('../src/config/db')
 const { createApp } = require('../src/app')
+const { createNotifications } = require('../src/integrations/notifications')
 const { Actividad } = require('../src/modules/actividades/actividad.model')
 const Serie = require('../src/modules/actividades/serie.model')
 const Maestra = require('../src/modules/maestras/maestra.model')
@@ -160,6 +161,46 @@ function photo(bytes, type = 'image/png') {
   form.append('foto', new Blob([bytes], { type }), 'foto.png')
   return form
 }
+
+test('envía el aviso automático a la hora prevista en Colombia', async () => {
+  const item = await master('Verificar aviso automático')
+  const dia = today()
+  const recibido = []
+  const notifications = createHttpServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    recibido.push({ url: req.url, body: JSON.parse(Buffer.concat(chunks)) })
+    res.writeHead(201).end()
+  }).listen(0, '127.0.0.1')
+  try {
+    await once(notifications, 'listening')
+    const activity = await schedule(item._id, { dia, hora: '16:00' })
+    const unassigned = await schedule(item._id, { dia, hora: '16:00', asignadoA: null })
+    const noTime = await schedule(item._id, { dia })
+    const due = new Date(`${dia}T16:00:00-05:00`)
+    assert.equal(activity.horaAviso, '16:00')
+    assert.equal(activity.aviso.programadoPara, due.toISOString())
+    assert.equal(unassigned.aviso, null)
+    assert.equal(noTime.aviso, null)
+
+    const send = createNotifications({
+      NOTIFICATIONS_URL: `http://127.0.0.1:${notifications.address().port}/tikets/notifications/system`,
+      NOTIFICATIONS_TOKEN: TEST_SECRET,
+    })
+    await runReminderBatch(send, new Date(due.getTime() - 1))
+    assert.equal(recibido.length, 0)
+    await runReminderBatch(send, due)
+    await runReminderBatch(send, due)
+    assert.equal(recibido.length, 1)
+    assert.equal(recibido[0].url, '/tikets/notifications/system')
+    assert.deepEqual(recibido[0].body.to_ids, ['operador'])
+    assert.equal(recibido[0].body.target.params.actividadId, activity._id)
+    assert.equal((await call(route(activity._id), 200, { role: 'operator' })).aviso.estado, 'enviado')
+  } finally {
+    await new Promise(resolve => notifications.close(resolve))
+    await Actividad.deleteMany({ maestraId: item._id })
+  }
+})
 
 test('protege sesión, orígenes, IP y permisos, y no filtra secretos', async () => {
   await call('/api/mi-perfil', 401)
@@ -413,7 +454,7 @@ test('permite iniciar directamente desde la maestra, con asignación propia y si
 
 test('programa una copia por operador habilitado, conserva el equipo al reintentar y separa la ejecución', async () => {
   const item = await master('Cargue en equipo')
-  const body = { area: 'bodega', maestraId: item._id, dia: today(), horaAviso: '09:00', destino: { tipo: 'equipo' } }
+  const body = { area: 'bodega', maestraId: item._id, dia: today(), hora: '09:00', destino: { tipo: 'equipo' } }
   const headers = { 'Idempotency-Key': 'cargue-bodega-dia' }
   const endpoint = '/api/actividades/grupos'
   await post(endpoint, 'operator', body, 403, headers)
@@ -427,6 +468,7 @@ test('programa una copia por operador habilitado, conserva el equipo al reintent
   const records = await Actividad.find({ grupoId: group.grupoId }).sort({ asignadoA: 1 })
   assert.deepEqual(records.map(row => row.asignadoA), ['operador', 'otro', 'tercero'])
   assert.equal(new Set(records.map(row => row.aviso.id)).size, 3)
+  assert.ok(records.every(row => row.horaAviso === '09:00'))
   const [operator, other] = records
   const own = await call('/api/actividades?area=bodega&soloMias=true', 200, { role: 'operator' })
   assert.deepEqual(own.filter(row => row.grupoId === group.grupoId).map(row => row._id), [operator.id])

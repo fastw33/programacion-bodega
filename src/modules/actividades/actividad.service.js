@@ -33,11 +33,12 @@ function planFields(input) {
   if (input.horaAviso && !input.asignadoA) {
     throw new HttpError(400, 'AVISO_SIN_RESPONSABLE', 'Asigne un responsable para programar el aviso.')
   }
-  const at = input.horaAviso && localInstant(input.dia, input.horaAviso)
+  const horaAviso = input.asignadoA ? (input.horaAviso || input.hora) : null
+  const at = horaAviso && localInstant(input.dia, horaAviso)
   return {
     dia: input.dia,
     hora: input.hora,
-    horaAviso: input.horaAviso,
+    horaAviso,
     asignadoA: input.asignadoA,
     nota: input.nota,
     aviso: reminder(at),
