@@ -5,7 +5,7 @@ const { parseEnv } = require('node:util')
 const { z } = require('zod')
 
 const storageKeys = new Set([
-  'S3_BUCKET', 'S3_REGION', 'S3_ENDPOINT', 'S3_FORCE_PATH_STYLE',
+  'S3_BUCKET', 'S3_REGION', 'S3_ENDPOINT', 'S3_FORCE_PATH_STYLE', 'S3_ALLOW_HTTP_INTERNAL',
   'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN',
 ])
 
@@ -47,12 +47,13 @@ const schema = z.object({
   S3_REGION: optional,
   S3_ENDPOINT: optional,
   S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  S3_ALLOW_HTTP_INTERNAL: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   IMAGE_MAX_BYTES: integer(1024, 12582912, 8388608),
   NOTIFICATIONS_URL: optional,
   NOTIFICATIONS_TOKEN: optional,
 })
 
-function parseUrl(value, name, production) {
+function parseUrl(value, name, production, allowInternalHttp = false) {
   let url
   try {
     url = new URL(value)
@@ -60,7 +61,9 @@ function parseUrl(value, name, production) {
     throw new Error(`URL inválida en ${name}`)
   }
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  if ((url.protocol !== 'https:' && (url.protocol !== 'http:' || production || !loopback)) ||
+  const internalDnsName = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(url.hostname)
+  const allowHttp = (!production && loopback) || (allowInternalHttp && internalDnsName)
+  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && allowHttp)) ||
       url.username || url.password || url.hash || url.search) {
     throw new Error(`URL inválida en ${name}`)
   }
@@ -81,7 +84,7 @@ function readConfig(env = process.env) {
     throw new Error(`Configuración inválida: ${keys.join(', ')}`)
   }
 
-  const config = checked.data
+  const { S3_ALLOW_HTTP_INTERNAL: allowS3Http, ...config } = checked.data
   const production = config.NODE_ENV === 'production'
   const origins = config.CORS_ORIGINS.map(value => {
     const url = parseUrl(value, 'CORS_ORIGINS', production)
@@ -97,7 +100,9 @@ function readConfig(env = process.env) {
   if (config.S3_ENDPOINT && !config.S3_REGION) {
     throw new Error('S3_REGION es obligatorio al configurar S3_ENDPOINT')
   }
-  if (config.S3_ENDPOINT) parseUrl(config.S3_ENDPOINT, 'S3_ENDPOINT', production)
+  if (config.S3_ENDPOINT) {
+    parseUrl(config.S3_ENDPOINT, 'S3_ENDPOINT', production, allowS3Http)
+  }
   if (config.WMS_API_URL) parseUrl(config.WMS_API_URL, 'WMS_API_URL', production)
   if (config.NOTIFICATIONS_URL) parseUrl(config.NOTIFICATIONS_URL, 'NOTIFICATIONS_URL', production)
 
