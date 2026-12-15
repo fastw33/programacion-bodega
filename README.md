@@ -56,7 +56,7 @@ En el portal, configure `VITE_PROGRAMACION_BODEGA_API_URL` antes de compilar. El
 
 ## Despliegue en QA y producción
 
-Use Node.js 24 y una configuración independiente por ambiente. En Coolify seleccione el build pack **Dockerfile**, el puerto interno `3048` y el health check HTTP `/health`. Tome como base [`.env.deploy.example`](.env.deploy.example) y agregue sus variables en **Runtime**. Para instalar sin contenedor, puede guardar la configuración como `.env` en el directorio de la API y usar `HOST=127.0.0.1` si el proxy corre en el mismo host. Guarde los secretos del backend en el servidor o en el gestor de secretos del servicio. Solo la URL pública del módulo se configura con el prefijo `VITE_`.
+Use Node.js 24 y una configuración independiente por ambiente. En Coolify seleccione el build pack **Dockerfile** y el puerto interno `3048`. El Dockerfile incluye un health check a `/health` que puede usar con la opción Healthcheck del panel desactivada. Tome como base [`.env.deploy.example`](.env.deploy.example) y agregue sus variables en **Runtime**. Para instalar sin contenedor, puede guardar la configuración como `.env` en el directorio de la API y usar `HOST=127.0.0.1` si el proxy corre en el mismo host. Guarde los secretos del backend en el servidor o en el gestor de secretos del servicio. Solo la URL pública del módulo se configura con el prefijo `VITE_`.
 
 | Variable | Valor para cada ambiente |
 | --- | --- |
