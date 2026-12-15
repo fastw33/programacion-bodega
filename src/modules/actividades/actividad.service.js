@@ -29,11 +29,20 @@ function reminder(at) {
   }
 }
 
-function planFields(input) {
-  if (input.horaAviso && !input.asignadoA) {
-    throw new HttpError(400, 'AVISO_SIN_RESPONSABLE', 'Asigne un responsable para programar el aviso.')
+function requireFutureSchedule(input) {
+  if (!input.hora) {
+    throw new HttpError(400, 'HORA_REQUERIDA', 'Indique la hora de la actividad.')
   }
-  const horaAviso = input.asignadoA ? (input.horaAviso || input.hora) : null
+  if (localInstant(input.dia, input.hora).getTime() <= Date.now()) {
+    throw new HttpError(400, 'PROGRAMACION_PASADA', 'Elija una fecha y hora futuras (hora de Colombia).')
+  }
+  if (!input.destino && !input.asignadoA) {
+    throw new HttpError(400, 'RESPONSABLE_REQUERIDO', 'Seleccione al menos un responsable.')
+  }
+}
+
+function planFields(input) {
+  const horaAviso = input.asignadoA ? (input.hora || input.horaAviso) : null
   const at = horaAviso && localInstant(input.dia, horaAviso)
   return {
     dia: input.dia,
@@ -211,9 +220,10 @@ async function history(actor, { dia, desde, hasta, buscar, pagina, limite, inclu
 
 async function schedule(actor, input, loadOperators) {
   requireArea(actor, input.area, managers)
-  const plan = planFields(input)
   await requireOperator(loadOperators, input.area, input.asignadoA)
   const master = await masters.snapshot(input.maestraId, input.area)
+  requireFutureSchedule(input)
+  const plan = planFields(input)
   const now = new Date()
   const record = await Actividad.create({
     ...master, ...plan, area: input.area, referencia: input.referencia,
@@ -243,10 +253,10 @@ async function repeat(actor, input, key, loadOperators) {
         throw new HttpError(400, 'GRUPO_DEMASIADO_GRANDE', 'Reduce los días o selecciona menos personas. El máximo es de 1000 asignaciones por programación.')
       }
     } else {
-      planFields(scheduleInput)
       await requireOperator(loadOperators, input.area, scheduleInput.asignadoA)
     }
     const master = await masters.snapshot(input.maestraId, input.area)
+    requireFutureSchedule(input)
     const entry = { ...filter, huella, definicion: { master, scheduleInput, dias, recipients } }
     try {
       series = await Serie.create(entry)
@@ -313,8 +323,9 @@ async function reschedule(actor, id, input, loadOperators) {
   const record = await visible(actor, id, 'gestionar')
   requireSinSolicitudCancelacion(record)
   if (record.estado !== 'pendiente') throw conflict('Solo se puede reprogramar una actividad pendiente.')
+  await requireOperator(loadOperators, record.area, input.asignadoA)
+  requireFutureSchedule(input)
   const plan = planFields(input)
-  if (record.asignadoA !== input.asignadoA) await requireOperator(loadOperators, record.area, input.asignadoA)
   if (record.asignadoA === plan.asignadoA && record.dia === plan.dia && record.horaAviso === plan.horaAviso) {
     delete plan.aviso
   }

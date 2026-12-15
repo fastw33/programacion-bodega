@@ -25,7 +25,11 @@ function createNotifications(config) {
     })
     const ok = response.ok
     await response.body?.cancel()
-    if (!ok) throw new Error('Notificaciones rechazó el envío')
+    if (!ok) {
+      const error = new Error('Notificaciones rechazó el envío')
+      error.status = response.status
+      throw error
+    }
   }
 }
 

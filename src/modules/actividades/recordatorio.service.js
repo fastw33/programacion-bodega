@@ -47,9 +47,13 @@ async function runReminderBatch(send, now = new Date()) {
     const done = { $unset: { 'aviso.reserva': '', 'aviso.reservaHasta': '', 'aviso.ultimoError': '' } }
     try {
       await send(activity)
-    } catch {
+    } catch (error) {
       const retryAt = new Date(Date.now() + 30000 * activity.aviso.intentos)
       const exhausted = activity.aviso.intentos >= MAX_ATTEMPTS || retryAt >= activity.aviso.venceEn
+      console.warn(JSON.stringify({
+        event: 'recordatorio_envio_fallido', actividadId: activity.id, status: error?.status,
+        intento: activity.aviso.intentos, agotado: exhausted,
+      }))
       await Actividad.updateOne(filter, {
         $set: { 'aviso.estado': exhausted ? 'agotado' : 'pendiente', 'aviso.intentoDesde': retryAt, 'aviso.ultimoError': 'envio' },
         $unset: { 'aviso.reserva': '', 'aviso.reservaHasta': '' },

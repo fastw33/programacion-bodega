@@ -152,7 +152,7 @@ async function master(nombre, unidad = null, area = 'bodega') {
 
 function schedule(maestraId, extra = {}) {
   return post('/api/actividades', 'supervisor', {
-    area: 'bodega', maestraId, dia: today(), asignadoA: 'operador', ...extra,
+    area: 'bodega', maestraId, dia: today(), hora: '23:59', asignadoA: 'operador', ...extra,
   }, 201)
 }
 
@@ -164,24 +164,25 @@ function photo(bytes, type = 'image/png') {
 
 test('envía el aviso automático a la hora prevista en Colombia', async () => {
   const item = await master('Verificar aviso automático')
-  const dia = today()
+  const dia = DateTime.fromISO(today()).plus({ days: 1 }).toISODate()
   const recibido = []
   const notifications = createHttpServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     recibido.push({ url: req.url, body: JSON.parse(Buffer.concat(chunks)) })
-    res.writeHead(201).end()
+    res.writeHead(req.headers.authorization === `Bearer ${TEST_SECRET}` ? 201 : 401).end()
   }).listen(0, '127.0.0.1')
   try {
     await once(notifications, 'listening')
-    const activity = await schedule(item._id, { dia, hora: '16:00' })
-    const unassigned = await schedule(item._id, { dia, hora: '16:00', asignadoA: null })
-    const noTime = await schedule(item._id, { dia })
+    const activity = await schedule(item._id, { dia, hora: '16:00', horaAviso: '15:00' })
     const due = new Date(`${dia}T16:00:00-05:00`)
     assert.equal(activity.horaAviso, '16:00')
     assert.equal(activity.aviso.programadoPara, due.toISOString())
-    assert.equal(unassigned.aviso, null)
-    assert.equal(noTime.aviso, null)
+    const group = await post('/api/actividades/grupos', 'admin', {
+      area: 'bodega', maestraId: item._id, dia, hora: '16:00',
+      destino: { tipo: 'seleccion', personas: ['otro', 'tercero'] },
+    }, 201, { 'Idempotency-Key': 'avisos-automaticos-equipo' })
+    assert.equal(group.total, 2)
 
     const send = createNotifications({
       NOTIFICATIONS_URL: `http://127.0.0.1:${notifications.address().port}/tikets/notifications/system`,
@@ -191,15 +192,43 @@ test('envía el aviso automático a la hora prevista en Colombia', async () => {
     assert.equal(recibido.length, 0)
     await runReminderBatch(send, due)
     await runReminderBatch(send, due)
-    assert.equal(recibido.length, 1)
-    assert.equal(recibido[0].url, '/tikets/notifications/system')
-    assert.deepEqual(recibido[0].body.to_ids, ['operador'])
-    assert.equal(recibido[0].body.target.params.actividadId, activity._id)
+    assert.deepEqual(recibido.flatMap(entry => entry.body.to_ids).sort(), ['operador', 'otro', 'tercero'])
+    assert.ok(recibido.every(entry => entry.url === '/tikets/notifications/system'))
+    const individual = recibido.find(entry => entry.body.to_ids[0] === 'operador')
+    assert.equal(individual.body.target.params.actividadId, activity._id)
     assert.equal((await call(route(activity._id), 200, { role: 'operator' })).aviso.estado, 'enviado')
   } finally {
     await new Promise(resolve => notifications.close(resolve))
     await Actividad.deleteMany({ maestraId: item._id })
   }
+})
+
+test('rechaza programación pasada, sin hora o sin responsable por la API', async () => {
+  const item = await master('Validar programación futura')
+  const diaAnterior = DateTime.fromISO(today()).minus({ days: 1 }).toISODate()
+  const diaSiguiente = DateTime.fromISO(today()).plus({ days: 1 }).toISODate()
+  const base = { area: 'bodega', maestraId: item._id, dia: diaSiguiente, hora: '09:00', asignadoA: 'operador' }
+  const programar = body => post('/api/actividades', 'admin', { ...base, ...body }, 400)
+  assert.equal((await programar({ dia: diaAnterior })).code, 'PROGRAMACION_PASADA')
+  assert.equal((await programar({ dia: today(), hora: '00:00' })).code, 'PROGRAMACION_PASADA')
+  assert.equal((await programar({ hora: null, horaAviso: '09:00' })).code, 'HORA_REQUERIDA')
+  assert.equal((await programar({ asignadoA: null })).code, 'RESPONSABLE_REQUERIDO')
+  const series = await post('/api/actividades/series', 'admin', { ...base, dias: 2, asignadoA: null },
+    400, { 'Idempotency-Key': 'serie-sin-responsable' })
+  assert.equal(series.code, 'RESPONSABLE_REQUERIDO')
+  const group = await post('/api/actividades/grupos', 'admin', {
+    area: base.area, maestraId: base.maestraId, dia: diaAnterior, hora: base.hora, destino: { tipo: 'equipo' },
+  }, 400, { 'Idempotency-Key': 'grupo-fecha-pasada' })
+  assert.equal(group.code, 'PROGRAMACION_PASADA')
+  assert.equal(await Actividad.countDocuments({ maestraId: item._id }), 0)
+
+  const activity = await post('/api/actividades', 'admin', base, 201)
+  const editar = body => call(`${route(activity._id)}/programacion`, 400, {
+    method: 'PATCH', role: 'admin', body: { dia: diaSiguiente, hora: '09:00', asignadoA: 'operador', ...body },
+  })
+  assert.equal((await editar({ dia: diaAnterior })).code, 'PROGRAMACION_PASADA')
+  assert.equal((await editar({ asignadoA: null })).code, 'RESPONSABLE_REQUERIDO')
+  await Actividad.deleteOne({ _id: activity._id })
 })
 
 test('protege sesión, orígenes, IP y permisos, y no filtra secretos', async () => {
@@ -293,7 +322,7 @@ test('restringe las maestras por área y conserva el nombre histórico', async (
 
 test('no duplica una rutina y preserva las reprogramaciones ante reintentos', async () => {
   const item = await master('Revisión de montacargas')
-  const args = { area: 'bodega', maestraId: item._id, dia: today(), dias: 3, hora: '08:00', asignadoA: 'operador' }
+  const args = { area: 'bodega', maestraId: item._id, dia: today(), dias: 3, hora: '23:59', asignadoA: 'operador' }
   const headers = { 'Idempotency-Key': 'rutina-primera' }
   const saved = await post('/api/actividades/series', 'supervisor', args, 201, headers)
   const activity = await Actividad.findOne({ serieId: saved.serieId, dia: args.dia })
@@ -375,7 +404,7 @@ test('invalida avisos al iniciar o cerrar y omite pendientes con marcas de ejecu
   const item = await master('Revisar aviso de ejecución')
   const tareas = []
   try {
-    for (let i = 0; i < 3; i++) tareas.push(await schedule(item._id, { horaAviso: '09:00' }))
+    for (let i = 0; i < 3; i++) tareas.push(await schedule(item._id))
     const [actividad, iniciada, cerrada] = tareas
     const id = route(actividad._id)
     const avisoAnterior = (await Actividad.findById(actividad._id)).aviso.toObject()
@@ -403,7 +432,8 @@ test('invalida avisos al iniciar o cerrar y omite pendientes con marcas de ejecu
 
 test('editar la nota conserva el aviso enviado y cambiar su hora crea otro', async () => {
   const item = await master('Revisar aviso tras edición')
-  const task = await schedule(item._id, { horaAviso: '09:00' })
+  const dia = DateTime.fromISO(today()).plus({ days: 1 }).toISODate()
+  const task = await schedule(item._id, { dia, hora: '09:00' })
   try {
     const id = route(task._id)
     const original = await Actividad.findById(task._id)
@@ -412,9 +442,9 @@ test('editar la nota conserva el aviso enviado y cambiar su hora crea otro', asy
     })
     const sent = []
     await runReminderBatch(record => sent.push(record.id))
-    const editar = horaAviso => call(`${id}/programacion`, 200, {
+    const editar = hora => call(`${id}/programacion`, 200, {
       method: 'PATCH', role: 'supervisor',
-      body: { dia: task.dia, asignadoA: 'operador', horaAviso, nota: 'Nota editada' },
+      body: { dia: task.dia, asignadoA: 'operador', hora, nota: 'Nota editada' },
     })
     assert.equal((await editar('09:00')).aviso.estado, 'enviado')
     assert.equal((await Actividad.findById(task._id)).aviso.id, original.aviso.id)
@@ -454,7 +484,7 @@ test('permite iniciar directamente desde la maestra, con asignación propia y si
 
 test('programa una copia por operador habilitado, conserva el equipo al reintentar y separa la ejecución', async () => {
   const item = await master('Cargue en equipo')
-  const body = { area: 'bodega', maestraId: item._id, dia: today(), hora: '09:00', destino: { tipo: 'equipo' } }
+  const body = { area: 'bodega', maestraId: item._id, dia: today(), hora: '23:59', destino: { tipo: 'equipo' } }
   const headers = { 'Idempotency-Key': 'cargue-bodega-dia' }
   const endpoint = '/api/actividades/grupos'
   await post(endpoint, 'operator', body, 403, headers)
@@ -468,7 +498,7 @@ test('programa una copia por operador habilitado, conserva el equipo al reintent
   const records = await Actividad.find({ grupoId: group.grupoId }).sort({ asignadoA: 1 })
   assert.deepEqual(records.map(row => row.asignadoA), ['operador', 'otro', 'tercero'])
   assert.equal(new Set(records.map(row => row.aviso.id)).size, 3)
-  assert.ok(records.every(row => row.horaAviso === '09:00'))
+  assert.ok(records.every(row => row.horaAviso === '23:59'))
   const [operator, other] = records
   const own = await call('/api/actividades?area=bodega&soloMias=true', 200, { role: 'operator' })
   assert.deepEqual(own.filter(row => row.grupoId === group.grupoId).map(row => row._id), [operator.id])
@@ -643,9 +673,12 @@ test('el historial incluye hoy y solo devuelve tareas propias de las áreas oper
   const item = await master('Auditoría histórica')
   const yesterday = DateTime.fromISO(today()).minus({ days: 1 }).toISODate()
   const older = DateTime.fromISO(today()).minus({ days: 2 }).toISODate()
-  const newest = await schedule(item._id, { dia: yesterday, nota: 'Revisar lote [A]' })
-  const prior = await schedule(item._id, { dia: older, referencia: { tipo: 'lote', id: 'REFERENCIA-B' } })
-  await schedule(item._id, { dia: yesterday, asignadoA: 'otro' })
+  const historical = { maestraId: item._id, nombre: item.nombre, area: 'bodega', origen: 'programada', creadoPor: 'supervisor' }
+  const [newest, prior] = (await Actividad.insertMany([
+    { ...historical, dia: yesterday, asignadoA: 'operador', nota: 'Revisar lote [A]' },
+    { ...historical, dia: older, asignadoA: 'operador', referencia: { tipo: 'lote', id: 'REFERENCIA-B' } },
+    { ...historical, dia: yesterday, asignadoA: 'otro' },
+  ])).map(record => ({ _id: record.id }))
   const actual = await schedule(item._id)
   const tomorrow = DateTime.fromISO(today()).plus({ days: 1 }).toISODate()
   await schedule(item._id, { dia: tomorrow })
@@ -1135,7 +1168,7 @@ test('un rango de cantidad exige validación antes de calificar o calibrar', asy
 
 test('permite cambiar de tarea con una pausa y reserva la cancelación con motivo a supervisión', async () => {
   const item = await master('Revisión del área de cargue')
-  const original = await schedule(item._id, { horaAviso: '08:00' })
+  const original = await schedule(item._id)
   await post(`${route(original._id)}/inicio`, 'operator')
   const pausada = await post(`${route(original._id)}/pausa`, 'operator', { motivo: 'Cambio de actividad' })
   assert.equal(pausada.estado, 'pausada')
