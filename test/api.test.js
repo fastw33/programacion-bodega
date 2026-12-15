@@ -330,6 +330,63 @@ test('aplaza con motivo y entrega un aviso vigente una sola vez por ejecución',
   assert.equal((await call(id, 200, { role: 'operator' })).aviso.estado, 'enviado')
 })
 
+test('invalida avisos al iniciar o cerrar y omite pendientes con marcas de ejecución', async () => {
+  const item = await master('Revisar aviso de ejecución')
+  const tareas = []
+  try {
+    for (let i = 0; i < 3; i++) tareas.push(await schedule(item._id, { horaAviso: '09:00' }))
+    const [actividad, iniciada, cerrada] = tareas
+    const id = route(actividad._id)
+    const avisoAnterior = (await Actividad.findById(actividad._id)).aviso.toObject()
+
+    assert.equal((await post(`${id}/inicio`, 'operator')).aviso, null)
+    assert.equal((await post(`${id}/deshacer-inicio`, 'operator')).aviso, null)
+    await post(`${id}/inicio`, 'operator')
+    await Actividad.updateOne({ _id: actividad._id }, { $set: { aviso: avisoAnterior } })
+    assert.equal((await post(`${id}/cierre`, 'operator')).aviso, null)
+
+    const vencido = new Date(Date.now() - 1000)
+    await Actividad.updateOne({ _id: iniciada._id }, {
+      $set: { primerInicioEn: vencido, 'aviso.intentoDesde': vencido },
+    })
+    await Actividad.updateOne({ _id: cerrada._id }, {
+      $set: { cierreEn: vencido, 'aviso.intentoDesde': vencido },
+    })
+    const enviados = []
+    await runReminderBatch(record => enviados.push(record.id))
+    assert.deepEqual(enviados.filter(id => tareas.some(tarea => tarea._id === id)), [])
+  } finally {
+    await Actividad.deleteMany({ _id: { $in: tareas.map(tarea => tarea._id) } })
+  }
+})
+
+test('editar la nota conserva el aviso enviado y cambiar su hora crea otro', async () => {
+  const item = await master('Revisar aviso tras edición')
+  const task = await schedule(item._id, { horaAviso: '09:00' })
+  try {
+    const id = route(task._id)
+    const original = await Actividad.findById(task._id)
+    await Actividad.updateOne({ _id: task._id }, {
+      $set: { 'aviso.intentoDesde': new Date(Date.now() - 1000) },
+    })
+    const sent = []
+    await runReminderBatch(record => sent.push(record.id))
+    const editar = horaAviso => call(`${id}/programacion`, 200, {
+      method: 'PATCH', role: 'supervisor',
+      body: { dia: task.dia, asignadoA: 'operador', horaAviso, nota: 'Nota editada' },
+    })
+    assert.equal((await editar('09:00')).aviso.estado, 'enviado')
+    assert.equal((await Actividad.findById(task._id)).aviso.id, original.aviso.id)
+    await runReminderBatch(record => sent.push(record.id))
+    assert.deepEqual(sent.filter(id => id === task._id), [task._id])
+
+    assert.equal((await editar('10:00')).aviso.estado, 'pendiente')
+    assert.notEqual((await Actividad.findById(task._id)).aviso.id, original.aviso.id)
+  } finally {
+    await Actividad.deleteOne({ _id: task._id })
+  }
+})
+
 test('registra y permite deshacer un imprevisto del otro perfil', async () => {
   const item = await master('Aseo de zona', null, 'servicios_generales')
   const input = { area: 'servicios_generales', maestraId: item._id }

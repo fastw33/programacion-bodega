@@ -314,6 +314,9 @@ async function reschedule(actor, id, input, loadOperators) {
   if (record.estado !== 'pendiente') throw conflict('Solo se puede reprogramar una actividad pendiente.')
   const plan = planFields(input)
   if (record.asignadoA !== input.asignadoA) await requireOperator(loadOperators, record.area, input.asignadoA)
+  if (record.asignadoA === plan.asignadoA && record.dia === plan.dia && record.horaAviso === plan.horaAviso) {
+    delete plan.aviso
+  }
   const prior = {
     dia: record.dia, hora: record.hora, horaAviso: record.horaAviso, asignadoA: record.asignadoA,
   }
@@ -331,7 +334,7 @@ async function start(actor, id) {
   if (record.estado === 'pendiente' && record.dia > today()) {
     throw conflict('El turno de esta actividad aún no llega. Solicite una reprogramación si debe adelantarla.')
   }
-  const changes = { estado: 'en_curso', primerInicioEn: record.primerInicioEn || now, tramoInicioEn: now }
+  const changes = { estado: 'en_curso', primerInicioEn: record.primerInicioEn || now, tramoInicioEn: now, aviso: null }
   if (!record.primerInicioEn) changes.referenciaTiempo = await referencias.snapshot(record, now)
   return output(await apply(record, changes, event(actor, record.estado === 'pausada' ? 'reanudada' : 'iniciada', now)))
 }
@@ -419,7 +422,7 @@ async function undo(actor, id) {
       record.milisegundosEfectivos !== 0 || +now - +record.tramoInicioEn > 30000) {
     throw conflict('Este inicio ya no se puede deshacer.')
   }
-  const changes = { estado: 'pendiente', primerInicioEn: null, tramoInicioEn: null, referenciaTiempo: null }
+  const changes = { estado: 'pendiente', primerInicioEn: null, tramoInicioEn: null, referenciaTiempo: null, aviso: null }
   return output(await apply(record, changes, event(actor, 'inicio_deshecho', now, { datos: { inicio: record.primerInicioEn } })))
 }
 
@@ -458,7 +461,7 @@ async function close(actor, id, input) {
   }
   const now = new Date()
   return output(await apply(record, {
-    estado: 'evidencia_pendiente', cierreEn: now, tramoInicioEn: null,
+    estado: 'evidencia_pendiente', cierreEn: now, tramoInicioEn: null, aviso: null,
     milisegundosEfectivos: effective(record, now), cantidad: input.cantidad ?? null,
     resultado: input.resultado,
   }, event(actor, 'cierre_pendiente_de_foto', now)))
