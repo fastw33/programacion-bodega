@@ -15,9 +15,10 @@ function createApp(config, { storage, ready }) {
   const app = express()
   const limits = buildLimits(config)
   const origins = new Set(config.CORS_ORIGINS)
+  const trustProxy = config.TRUST_PROXY.length ? config.TRUST_PROXY : false
   app.disable('x-powered-by')
   app.set('query parser', 'simple')
-  app.set('trust proxy', config.TRUST_PROXY.length ? config.TRUST_PROXY : false)
+  app.set('trust proxy', trustProxy)
   app.use(helmet())
   app.use((req, res, next) => {
     req.id = randomUUID()
@@ -42,7 +43,7 @@ function createApp(config, { storage, ready }) {
     res.status(available ? 200 : 503).json({ status: available ? 'ok' : 'unavailable' })
   })
   app.use('/api', (req, res, next) => {
-    if (config.NODE_ENV === 'production' && !req.secure) {
+    if (config.NODE_ENV === 'production' && trustProxy && !req.secure) {
       return next(new HttpError(400, 'HTTPS_REQUERIDO', 'Use HTTPS para acceder a la API.'))
     }
     return next()

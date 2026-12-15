@@ -186,11 +186,11 @@ test('protege sesión, orígenes, IP y permisos, y no filtra secretos', async ()
   assert.equal((await post('/api/maestras', 'limited', { area: 'bodega', nombre: 'Reservada' }, 429)).code, 'LIMITE_SOLICITUDES')
 })
 
-test('exige HTTPS en producción y el límite por IP responde 429', async () => {
+test('valida HTTPS en producción con un proxy de confianza y limita solicitudes por IP', async () => {
   const production = readConfig({
     ...config, NODE_ENV: 'production', CORS_ORIGINS: 'https://portal.example',
     WMS_API_URL: 'https://wms.example/api',
-    TRUST_PROXY: '', RATE_LIMIT_IP: '2', S3_FORCE_PATH_STYLE: 'false',
+    TRUST_PROXY: '127.0.0.1', RATE_LIMIT_IP: '3', S3_FORCE_PATH_STYLE: 'false',
   })
   const restricted = createApp(production, { storage: {}, ready: () => true }).listen(0, '127.0.0.1')
   await once(restricted, 'listening')
@@ -199,6 +199,11 @@ test('exige HTTPS en producción y el límite por IP responde 429', async () => 
     const insecure = await fetch(base + '/api/mi-perfil', { headers: { Authorization: 'Bearer ' + tokens.operator } })
     assert.equal(insecure.status, 400)
     assert.equal((await insecure.json()).error.code, 'HTTPS_REQUERIDO')
+    const secure = await fetch(base + '/api/mi-perfil', {
+      headers: { Authorization: 'Bearer ' + tokens.operator, 'X-Forwarded-Proto': 'https' },
+    })
+    assert.equal(secure.status, 200)
+    await secure.text()
     const health = await fetch(base + '/health')
     assert.equal(health.status, 200)
     await health.text()
@@ -208,6 +213,26 @@ test('exige HTTPS en producción y el límite por IP responde 429', async () => 
     await blocked.text()
   } finally {
     await new Promise(resolve => restricted.close(resolve))
+  }
+})
+
+test('acepta el tráfico interno detrás del proxy HTTPS de producción sin TRUST_PROXY', async () => {
+  const production = readConfig({
+    ...config, NODE_ENV: 'production', CORS_ORIGINS: 'https://portal.example',
+    WMS_API_URL: 'https://wms.example/api', TRUST_PROXY: '', S3_FORCE_PATH_STYLE: 'false',
+  })
+  const proxied = createApp(production, { storage: {}, ready: () => true }).listen(0, '127.0.0.1')
+  await once(proxied, 'listening')
+  try {
+    const endpoint = 'http://127.0.0.1:' + proxied.address().port + '/api/mi-perfil'
+    const unsigned = await fetch(endpoint)
+    assert.equal(unsigned.status, 401)
+    await unsigned.text()
+    const signed = await fetch(endpoint, { headers: { Authorization: 'Bearer ' + tokens.operator } })
+    assert.equal(signed.status, 200)
+    await signed.text()
+  } finally {
+    await new Promise(resolve => proxied.close(resolve))
   }
 })
 
