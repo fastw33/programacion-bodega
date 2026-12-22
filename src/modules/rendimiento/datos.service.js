@@ -1,5 +1,5 @@
 const { DateTime } = require('luxon')
-const { Actividad } = require('../actividades/actividad.model')
+const { Actividad, responsables } = require('../actividades/actividad.model')
 const { can, requireArea, viewRoles } = require('../../middlewares/auth')
 const { HttpError } = require('../../shared/errors')
 const { areas, today, ZONE } = require('../../shared/validation')
@@ -133,6 +133,7 @@ async function datosPeriodo(actor, { desde, hasta, hastaPrevisto = hasta, area, 
   const calendario = calendarioLaboral(inicio, finPrevisto)
   const fechas = { $gte: new Date(inicio), $lt: ultimoCorte.toJSDate() }
   const filtro = {
+    compartidaEn: null,
     area: area || { $in: permitidas },
     ...(responsable ? { asignadoA: responsable } : {}),
     $or: [
@@ -210,39 +211,35 @@ async function datosPeriodo(actor, { desde, hasta, hastaPrevisto = hasta, area, 
     registrarGrupo(grupos, clave, actividad)
     if (grupoSeleccionado && clave !== grupoSeleccionado) continue
 
-    const id = actividad.asignadoA
-    if (!personas.has(id)) personas.set(id, nuevaPersona())
-    const persona = personas.get(id)
-    persona.areas.add(actividad.area)
-    if (fuente.horarios.has(id)) {
-      persona.tramos.push(...tramosMedidos)
-      if (diaIncierto) persona.diasInciertos.add(diaIncierto)
-    }
+    const integrantes = responsable ? [responsable] : responsables(actividad.asignadoA)
+    const equipo = integrantes.map(id => {
+      if (!personas.has(id)) personas.set(id, nuevaPersona())
+      const persona = personas.get(id)
+      persona.areas.add(actividad.area)
+      if (fuente.horarios.has(id)) {
+        persona.tramos.push(...tramosMedidos)
+        if (diaIncierto) persona.diasInciertos.add(diaIncierto)
+      }
+      return persona
+    })
+    // La ejecución cuenta una vez en el período y una vez en la jornada de cada integrante.
+    const cuentas = [resumen, ...equipo.map(persona => persona.cuenta)]
     if (enAgenda) {
-      persona.cuenta.exigibles += 1
-      resumen.exigibles += 1
-      sumarTiempo(persona.dias, actividad.dia, 0)
       const confirmacion = actividad.foto?.guardadaEn || actividad.cierreEn
-      if (actividad.estado === 'realizada' && confirmacion && diaLocal(confirmacion) <= actividad.dia) {
-        persona.cuenta.cumplidas += 1
-        resumen.cumplidas += 1
+      const cumplida = actividad.estado === 'realizada' && confirmacion && diaLocal(confirmacion) <= actividad.dia
+      for (const persona of equipo) sumarTiempo(persona.dias, actividad.dia, 0)
+      for (const cuenta of cuentas) {
+        cuenta.exigibles += 1
+        if (cumplida) cuenta.cumplidas += 1
       }
     }
-    if (faltaEvidencia) {
-      persona.cuenta.faltaEvidencia += 1
-      resumen.faltaEvidencia += 1
-    }
-    if (enCurso) {
-      persona.cuenta.enCurso += 1
-      resumen.enCurso += 1
-    }
-    if (cancelacionPendiente) {
-      persona.cuenta.cancelacionesPendientes += 1
-      resumen.cancelacionesPendientes += 1
+    for (const cuenta of cuentas) {
+      if (faltaEvidencia) cuenta.faltaEvidencia += 1
+      if (enCurso) cuenta.enCurso += 1
+      if (cancelacionPendiente) cuenta.cancelacionesPendientes += 1
+      if (cancelada) cuenta.canceladas += 1
     }
     if (cancelada) {
-      persona.cuenta.canceladas += 1
-      resumen.canceladas += 1
       dias.get(diaCancelacion).canceladas += 1
       if (responsable) cancelaciones.push({
         _id: actividad._id, nombre: actividad.nombre, area: actividad.area, estado: actividad.estado,
@@ -252,9 +249,8 @@ async function datosPeriodo(actor, { desde, hasta, hastaPrevisto = hasta, area, 
     }
     if (realizada) {
       const medicion = rendimiento(actividad)
-      sumarRealizada(persona.cuenta, actividad, medicion)
-      sumarRealizada(resumen, actividad, medicion)
-      sumarTiempo(persona.dias, fechaCierre, 0)
+      for (const cuenta of cuentas) sumarRealizada(cuenta, actividad, medicion)
+      for (const persona of equipo) sumarTiempo(persona.dias, fechaCierre, 0)
       dias.get(fechaCierre).realizadas += 1
       if (responsable) {
         if (!actividades.has(clave)) actividades.set(clave, registroNuevo())
@@ -262,13 +258,11 @@ async function datosPeriodo(actor, { desde, hasta, hastaPrevisto = hasta, area, 
       }
     }
     for (const [dia, tiempo] of trabajo) {
-      sumarTiempo(persona.dias, dia, tiempo)
       dias.get(dia).tiempoTrabajado += tiempo
-      persona.cuenta.tiempoTrabajado += tiempo
-      resumen.tiempoTrabajado += tiempo
-      if (actividad.estado === 'cancelada') {
-        persona.cuenta.tiempoCanceladasMilisegundos += tiempo
-        resumen.tiempoCanceladasMilisegundos += tiempo
+      for (const persona of equipo) sumarTiempo(persona.dias, dia, tiempo)
+      for (const cuenta of cuentas) {
+        cuenta.tiempoTrabajado += tiempo
+        if (actividad.estado === 'cancelada') cuenta.tiempoCanceladasMilisegundos += tiempo
       }
     }
   }

@@ -2,6 +2,13 @@ const { randomUUID } = require('node:crypto')
 const { Actividad } = require('./actividad.model')
 
 const MAX_ATTEMPTS = 5
+const avisoPendiente = {
+  estado: 'pendiente',
+  compartidaEn: null,
+  primerInicioEn: null,
+  cierreEn: null,
+  'solicitudCancelacion.estado': { $ne: 'pendiente' },
+}
 
 async function runReminderBatch(send, now = new Date()) {
   await Actividad.updateMany({
@@ -15,8 +22,7 @@ async function runReminderBatch(send, now = new Date()) {
   for (let index = 0; index < 10; index++) {
     const reservation = randomUUID()
     const activity = await Actividad.findOneAndUpdate({
-      estado: 'pendiente',
-      'solicitudCancelacion.estado': { $ne: 'pendiente' },
+      ...avisoPendiente,
       asignadoA: { $type: 'string' },
       'aviso.venceEn': { $gt: now },
       'aviso.intentos': { $lt: MAX_ATTEMPTS },
@@ -35,17 +41,20 @@ async function runReminderBatch(send, now = new Date()) {
     if (!activity) return
 
     const filter = {
-      _id: activity.id, estado: 'pendiente', 'aviso.id': activity.aviso.id,
-      'solicitudCancelacion.estado': { $ne: 'pendiente' },
+      ...avisoPendiente, _id: activity.id, 'aviso.id': activity.aviso.id,
       'aviso.reserva': reservation, 'aviso.venceEn': { $gt: new Date() },
     }
     if (!await Actividad.exists(filter)) continue
     const done = { $unset: { 'aviso.reserva': '', 'aviso.reservaHasta': '', 'aviso.ultimoError': '' } }
     try {
       await send(activity)
-    } catch {
+    } catch (error) {
       const retryAt = new Date(Date.now() + 30000 * activity.aviso.intentos)
       const exhausted = activity.aviso.intentos >= MAX_ATTEMPTS || retryAt >= activity.aviso.venceEn
+      console.warn(JSON.stringify({
+        event: 'recordatorio_envio_fallido', actividadId: activity.id, status: error?.status,
+        intento: activity.aviso.intentos, agotado: exhausted,
+      }))
       await Actividad.updateOne(filter, {
         $set: { 'aviso.estado': exhausted ? 'agotado' : 'pendiente', 'aviso.intentoDesde': retryAt, 'aviso.ultimoError': 'envio' },
         $unset: { 'aviso.reserva': '', 'aviso.reservaHasta': '' },

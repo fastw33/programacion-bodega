@@ -28,7 +28,7 @@ async function snapshot({ maestraId, unidad }, now) {
 function filtroMuestras(maestra, actor, rango) {
   const filtro = {
     maestraId: maestra._id, area: maestra.area, unidad: maestra.unidad ?? null, estado: 'realizada',
-    asignadoA: { $nin: [null, actor.id], $exists: true }, 'foto.guardadaEn': { $exists: true },
+    asignadoA: { $nin: [null, actor.id], $exists: true, $not: { $type: 'array' } }, 'foto.guardadaEn': { $exists: true },
     'correccionTiempo.estado': { $ne: 'pendiente' },
     $and: [{ $or: [{ anomaliaTiempo: null }, { tiempoRevisadoEn: { $type: 'date' } }] }],
     $or: [{ milisegundosAprobados: { $gt: 0 } }, { milisegundosAprobados: null, milisegundosEfectivos: { $gt: 0 } }],

@@ -57,7 +57,7 @@ function actividadesRouter(limits, config, storage) {
     res.status(201).json({ data: await service.startOwn(req.actor, parse(validators.unexpected, req.body), 'imprevista') })
   })
   router.patch('/:id/programacion', limits.write, async (req, res) => {
-    res.json({ data: await service.reschedule(req.actor, id(req), parse(validators.reschedule, req.body), assignmentRoster(req)) })
+    res.json({ data: await service.reschedule(req.actor, id(req), parse(validators.reschedule, req.body), req.body?.destino ? rosterFor(req) : assignmentRoster(req)) })
   })
   router.post('/:id/inicio', limits.write, async (req, res) => {
     parse(validators.noFields, req.body ?? {})
@@ -90,7 +90,7 @@ function actividadesRouter(limits, config, storage) {
   })
   router.put('/:id/evidencia', limits.upload, async (req, res) => {
     const activityId = id(req)
-    const record = await service.visible(req.actor, activityId, 'operar')
+    const record = await service.visible(req.actor, activityId, 'ejecutar')
     service.requireSinSolicitudCancelacion(record)
     if (record.estado === 'realizada') return res.json({ data: service.output(record) })
     if (record.estado !== 'evidencia_pendiente') {

@@ -33,9 +33,11 @@ async function seguimiento(actor, input) {
   }
   const detalle = input.estado ? { ...filtro, estadoSeguimiento: input.estado } : filtro
   const [resultado] = await Actividad.aggregate([
-    { $match: { area: input.area || { $in: permitidas }, ...filtroFecha(dia, hoy) } },
+    { $match: { compartidaEn: null, area: input.area || { $in: permitidas }, ...filtroFecha(dia, hoy) } },
     { $project: {
       nombre: 1, area: 1, asignadoA: 1, dia: 1, hora: 1, origen: 1, estado: 1, grupoId: 1,
+      unidad: 1, cantidad: 1, iniciadaPor: 1, cerradaPor: 1, finalizadaPor: 1,
+      'solicitudCancelacion.estado': 1, 'aviso.programadoPara': 1,
       nota: 1, referencia: 1, primerInicioEn: 1, tramoInicioEn: 1, cierreEn: 1,
       milisegundosEfectivos: 1, milisegundosAprobados: 1,
       estadoSeguimiento: { $cond: [
@@ -46,6 +48,7 @@ async function seguimiento(actor, input) {
     { $facet: {
       conteos: [{ $match: filtro }, { $group: { _id: '$estadoSeguimiento', total: { $sum: 1 } } }],
       responsables: [
+        { $unwind: '$asignadoA' },
         { $match: { asignadoA: { $type: 'string', $ne: '' } } },
         { $group: { _id: '$asignadoA' } },
         { $sort: { _id: 1 } },

@@ -30,7 +30,7 @@ async function preparePhoto(file) {
 }
 
 async function upload(actor, id, file, storage) {
-  const record = await activities.visible(actor, id, 'operar')
+  const record = await activities.visible(actor, id, 'ejecutar')
   activities.requireSinSolicitudCancelacion(record)
   if (record.estado === 'realizada') return activities.output(record)
   if (record.estado !== 'evidencia_pendiente') throw conflict('Registre el cierre antes de adjuntar la foto.')
@@ -41,7 +41,7 @@ async function upload(actor, id, file, storage) {
   const now = new Date()
   try {
     const signed = await activities.apply(record, {
-      estado: 'realizada',
+      estado: 'realizada', finalizadaPor: actor.id,
       anomaliaTiempo: motivoAtipico(record),
       foto: { clave: key, tipo: 'image/webp', bytes: bytes.length, guardadaEn: now },
     }, activities.event(actor, 'evidencia_guardada', now))
@@ -54,7 +54,7 @@ async function upload(actor, id, file, storage) {
     } catch {
       console.warn(JSON.stringify({ event: 'evidencia_retiro_pendiente', actividadId: record.id }))
     }
-    const current = await activities.visible(actor, id, 'operar')
+    const current = await activities.visible(actor, id, 'ejecutar')
     if (current.estado === 'realizada') return activities.output(current)
     throw error
   }
