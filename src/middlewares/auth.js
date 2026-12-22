@@ -47,7 +47,12 @@ function authenticate(config) {
 }
 
 const roles = ['Operador', 'Supervisor', 'Administrar', 'Gerencia']
-const viewRoles = ['Supervisor', 'Administrar', 'Gerencia']
+// Las claves históricas de WMS se mantienen para los perfiles guardados.
+// Administrar ahora solo permite consultar Maestras. Solo Supervisor puede escribir.
+const managers = ['Supervisor']
+const viewRoles = ['Supervisor', 'Gerencia']
+const shiftRoles = ['Supervisor', 'Operador']
+const masterRoles = ['Supervisor', 'Administrar']
 
 function can(actor, area, requested) {
   const prefix = permissionPrefixes[area]
@@ -70,4 +75,4 @@ function profile(actor) {
   }
 }
 
-module.exports = { authenticate, can, requireArea, profile, roles, viewRoles }
+module.exports = { authenticate, can, requireArea, profile, managers, viewRoles, shiftRoles, masterRoles }

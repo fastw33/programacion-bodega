@@ -1,12 +1,11 @@
 const Maestra = require('./maestra.model')
-const { requireArea, roles, can } = require('../../middlewares/auth')
+const { requireArea, masterRoles, managers, can } = require('../../middlewares/auth')
 const { HttpError, notFound } = require('../../shared/errors')
 
 const normalizedName = value => value.normalize('NFKC').toLocaleLowerCase('es-CO').replace(/\s+/g, ' ')
 
 async function list(actor, query) {
-  requireArea(actor, query.area, roles)
-  if (query.incluirInactivas === 'true') requireArea(actor, query.area, ['Administrar'])
+  requireArea(actor, query.area, masterRoles)
   const filter = { area: query.area }
   if (query.incluirInactivas === 'false') filter.activa = true
   return Maestra.find(filter).sort({ nombreNormalizado: 1, _id: 1 })
@@ -14,7 +13,7 @@ async function list(actor, query) {
 }
 
 async function create(actor, input) {
-  requireArea(actor, input.area, ['Administrar'])
+  requireArea(actor, input.area, managers)
   return Maestra.create({
     ...input,
     nombreNormalizado: normalizedName(input.nombre),
@@ -25,7 +24,7 @@ async function create(actor, input) {
 
 async function update(actor, id, input) {
   const area = (await Maestra.findById(id).select('area'))?.area
-  if (!area || !can(actor, area, ['Administrar'])) throw notFound()
+  if (!area || !can(actor, area, managers)) throw notFound()
   const updates = { ...input, actualizadoPor: actor.id }
   if (input.nombre !== undefined) updates.nombreNormalizado = normalizedName(input.nombre)
   const result = await Maestra.findOneAndUpdate({ _id: id, area }, { $set: updates }, { returnDocument: 'after', runValidators: true })

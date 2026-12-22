@@ -5,12 +5,10 @@ const Serie = require('./serie.model')
 const masters = require('../maestras/maestra.service')
 const referencias = require('../rendimiento/referencia.service')
 const { rendimiento } = require('../rendimiento/rendimiento.calculo')
-const { requireArea, can, viewRoles } = require('../../middlewares/auth')
+const { requireArea, can, viewRoles, shiftRoles, managers } = require('../../middlewares/auth')
 const { notFound, conflict, HttpError } = require('../../shared/errors')
 const { areas, today, localInstant, ZONE, buscarLiteral } = require('../../shared/validation')
 
-const managers = ['Supervisor', 'Administrar']
-const operators = ['Operador']
 const OPEN = ['en_curso', 'pausada', 'evidencia_pendiente']
 
 function event(actor, tipo, fecha, extra = {}) {
@@ -56,16 +54,16 @@ function planFields(input) {
 
 async function requireOperator(loadOperators, area, id) {
   if (id && loadOperators && !(await loadOperators(area)).some(person => person.id === id)) {
-    throw new HttpError(400, 'OPERADOR_NO_HABILITADO', 'El responsable ya no puede operar en esta área. Selecciona un empleado habilitado.')
+    throw new HttpError(400, 'OPERADOR_NO_HABILITADO', 'El responsable ya no tiene Mi turno en esta área. Selecciona un empleado habilitado.')
   }
 }
 
 async function resolveTeam(loadOperators, area, destino) {
   const eligible = new Set((await loadOperators(area)).map(person => person.id))
   const recipients = destino.tipo === 'equipo' ? [...eligible] : destino.personas
-  if (!recipients.length) throw new HttpError(409, 'EQUIPO_VACIO', 'El área todavía no tiene empleados con permiso de operador.')
+  if (!recipients.length) throw new HttpError(409, 'EQUIPO_VACIO', 'El área todavía no tiene empleados con Mi turno.')
   if (recipients.some(id => !eligible.has(id))) {
-    throw new HttpError(400, 'OPERADOR_NO_HABILITADO', 'Uno o más empleados ya no pueden operar en esta área. Actualiza el personal y vuelve a elegir.')
+    throw new HttpError(400, 'OPERADOR_NO_HABILITADO', 'Uno o más empleados ya no tienen Mi turno en esta área. Actualiza el personal y vuelve a elegir.')
   }
   if (recipients.length > 1000) throw new HttpError(400, 'GRUPO_DEMASIADO_GRANDE', 'Selecciona hasta 1000 personas.')
   return recipients.sort()
@@ -92,13 +90,16 @@ async function visible(actor, id, operation = 'ver', options = {}) {
   if (options.photo) query = query.select('+foto.clave')
   const record = await query
   if (record?.compartidaEn) return visible(actor, record.compartidaEn, operation, options)
-  const own = record && responsables(record.asignadoA).includes(actor.id) && can(actor, record.area, operators)
-  const allowed = record && (
-    (operation === 'operar' && own) ||
-    (operation === 'ejecutar' && (own || (record.asignadoA && can(actor, record.area, managers)))) ||
-    (operation === 'gestionar' && can(actor, record.area, managers)) ||
-    (operation === 'ver' && (own || can(actor, record.area, viewRoles)))
-  )
+  if (!record) throw notFound()
+  const own = responsables(record.asignadoA).includes(actor.id)
+  const supervisor = can(actor, record.area, managers)
+  const allowed = operation === 'ver'
+    ? can(actor, record.area, viewRoles) || (own && can(actor, record.area, shiftRoles))
+    : supervisor && (
+      operation === 'gestionar' ||
+      (operation === 'ejecutar' && record.asignadoA) ||
+      (operation === 'operar' && own)
+    )
   if (!allowed) throw notFound()
   if (['operar', 'ejecutar'].includes(operation) && record.estado === 'cancelada') throw conflict('Esta actividad fue cancelada por supervisión.')
   return record
@@ -117,7 +118,7 @@ async function apply(record, changes, log, conditional = {}) {
 
 async function list(actor, input) {
   const area = input.area
-  requireArea(actor, area, ['Operador', ...viewRoles])
+  requireArea(actor, area, input.soloMias === 'true' ? shiftRoles : ['Operador', ...viewRoles])
   const filtro = { area, compartidaEn: null }
   if (input.soloMias === 'true' || !can(actor, area, viewRoles)) filtro.asignadoA = actor.id
   if (input.soloProgramadas === 'true') filtro.origen = { $in: ['programada', 'rutina'] }
@@ -140,9 +141,9 @@ async function get(actor, id) {
 }
 
 function filtroPersonal(actor) {
-  const permittedAreas = areas.filter(area => can(actor, area, operators))
+  const permittedAreas = areas.filter(area => can(actor, area, shiftRoles))
   if (!permittedAreas.length) {
-    throw new HttpError(403, 'SIN_PERMISO', 'El historial personal requiere permiso de operador.')
+    throw new HttpError(403, 'SIN_PERMISO', 'El historial personal requiere acceso a Mi turno.')
   }
   return { compartidaEn: null, asignadoA: actor.id, area: { $in: permittedAreas } }
 }
@@ -312,7 +313,7 @@ async function repeat(actor, input, key, loadOperators) {
 }
 
 async function startOwn(actor, input, origin) {
-  requireArea(actor, input.area, operators)
+  requireArea(actor, input.area, managers)
   const activity = input.maestraId ? await masters.snapshot(input.maestraId, input.area) : { nombre: input.nombre }
   const now = new Date()
   const referenciaTiempo = await referencias.snapshot(activity, now)
@@ -370,7 +371,7 @@ function cambiosPausa(record, now) {
 }
 
 async function pause(actor, id, motivo) {
-  const record = await visible(actor, id, 'operar')
+  const record = await visible(actor, id, 'ejecutar')
   if (record.estado === 'pausada') return output(record)
   if (record.estado !== 'en_curso') throw conflict('Solo se puede pausar una actividad en curso.')
   const now = new Date()
@@ -378,7 +379,7 @@ async function pause(actor, id, motivo) {
 }
 
 function requireSinSolicitudCancelacion(record) {
-  if (record.solicitudCancelacion?.estado === 'pendiente') throw conflict('La solicitud de cancelación está pendiente de un administrador.')
+  if (record.solicitudCancelacion?.estado === 'pendiente') throw conflict('La solicitud de cancelación está pendiente de supervisión.')
 }
 
 function cambiosCancelacion(record, now, motivo) {
@@ -415,9 +416,8 @@ async function solicitarCancelacion(actor, id, motivo) {
 
 async function resolverCancelacion(actor, id, { solicitudId, decision, motivo }) {
   const record = await visible(actor, id, 'gestionar')
-  requireArea(actor, record.area, ['Administrar'])
   const solicitud = record.solicitudCancelacion
-  if (responsables(record.asignadoA).includes(actor.id) || solicitud?.solicitadaPor === actor.id) throw conflict('Otro administrador debe resolver esta solicitud.')
+  if (responsables(record.asignadoA).includes(actor.id) || solicitud?.solicitadaPor === actor.id) throw conflict('Otro supervisor debe resolver esta solicitud.')
   if (solicitud?.id !== solicitudId) throw conflict('La solicitud ya cambió.')
   const aprobada = decision === 'aprobar'
   const estado = aprobada ? 'aprobada' : 'rechazada'
