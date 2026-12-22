@@ -1,3 +1,5 @@
+const { responsables } = require('../modules/actividades/actividad.model')
+
 function createNotifications(config) {
   if (!config.NOTIFICATIONS_URL) return null
   return async activity => {
@@ -11,7 +13,7 @@ function createNotifications(config) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        to_ids: [activity.asignadoA],
+        to_ids: responsables(activity.asignadoA),
         type: 'programacion_bodega_recordatorio',
         title: 'Actividad pendiente',
         body: 'Abre Mi turno para iniciar o aplazar.',

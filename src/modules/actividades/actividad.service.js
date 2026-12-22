@@ -1,6 +1,6 @@
 const { createHash, randomUUID } = require('node:crypto')
 const { DateTime } = require('luxon')
-const { Actividad } = require('./actividad.model')
+const { Actividad, responsables } = require('./actividad.model')
 const Serie = require('./serie.model')
 const masters = require('../maestras/maestra.service')
 const referencias = require('../rendimiento/referencia.service')
@@ -60,6 +60,17 @@ async function requireOperator(loadOperators, area, id) {
   }
 }
 
+async function resolveTeam(loadOperators, area, destino) {
+  const eligible = new Set((await loadOperators(area)).map(person => person.id))
+  const recipients = destino.tipo === 'equipo' ? [...eligible] : destino.personas
+  if (!recipients.length) throw new HttpError(409, 'EQUIPO_VACIO', 'El área todavía no tiene empleados con permiso de operador.')
+  if (recipients.some(id => !eligible.has(id))) {
+    throw new HttpError(400, 'OPERADOR_NO_HABILITADO', 'Uno o más empleados ya no pueden operar en esta área. Actualiza el personal y vuelve a elegir.')
+  }
+  if (recipients.length > 1000) throw new HttpError(400, 'GRUPO_DEMASIADO_GRANDE', 'Selecciona hasta 1000 personas.')
+  return recipients.sort()
+}
+
 function output(record, includeEvents = false) {
   const value = record.toObject()
   delete value.revision
@@ -80,14 +91,16 @@ async function visible(actor, id, operation = 'ver', options = {}) {
   if (options.events) query = query.select('+eventos')
   if (options.photo) query = query.select('+foto.clave')
   const record = await query
-  const own = record && record.asignadoA === actor.id && can(actor, record.area, operators)
+  if (record?.compartidaEn) return visible(actor, record.compartidaEn, operation, options)
+  const own = record && responsables(record.asignadoA).includes(actor.id) && can(actor, record.area, operators)
   const allowed = record && (
     (operation === 'operar' && own) ||
+    (operation === 'ejecutar' && (own || (record.asignadoA && can(actor, record.area, managers)))) ||
     (operation === 'gestionar' && can(actor, record.area, managers)) ||
     (operation === 'ver' && (own || can(actor, record.area, viewRoles)))
   )
   if (!allowed) throw notFound()
-  if (operation === 'operar' && record.estado === 'cancelada') throw conflict('Esta actividad fue cancelada por supervisión.')
+  if (['operar', 'ejecutar'].includes(operation) && record.estado === 'cancelada') throw conflict('Esta actividad fue cancelada por supervisión.')
   return record
 }
 
@@ -105,7 +118,7 @@ async function apply(record, changes, log, conditional = {}) {
 async function list(actor, input) {
   const area = input.area
   requireArea(actor, area, ['Operador', ...viewRoles])
-  const filtro = { area }
+  const filtro = { area, compartidaEn: null }
   if (input.soloMias === 'true' || !can(actor, area, viewRoles)) filtro.asignadoA = actor.id
   if (input.soloProgramadas === 'true') filtro.origen = { $in: ['programada', 'rutina'] }
   if (input.estado === 'sin_asignar') {
@@ -131,7 +144,7 @@ function filtroPersonal(actor) {
   if (!permittedAreas.length) {
     throw new HttpError(403, 'SIN_PERMISO', 'El historial personal requiere permiso de operador.')
   }
-  return { asignadoA: actor.id, area: { $in: permittedAreas } }
+  return { compartidaEn: null, asignadoA: actor.id, area: { $in: permittedAreas } }
 }
 
 function filtroPorActividad({ area, maestraId, nombre }) {
@@ -243,12 +256,7 @@ async function repeat(actor, input, key, loadOperators) {
     const { dias, destino, ...scheduleInput } = input
     let recipients
     if (group) {
-      const eligible = new Set((await loadOperators(input.area)).map(person => person.id))
-      recipients = destino.tipo === 'equipo' ? [...eligible] : destino.personas
-      if (!recipients.length) throw new HttpError(409, 'EQUIPO_VACIO', 'El área todavía no tiene empleados con permiso de operador.')
-      if (recipients.some(id => !eligible.has(id))) {
-        throw new HttpError(400, 'OPERADOR_NO_HABILITADO', 'Uno o más empleados ya no pueden operar en esta área. Actualiza el personal y vuelve a elegir.')
-      }
+      recipients = await resolveTeam(loadOperators, input.area, destino)
       if (recipients.length * dias > 1000) {
         throw new HttpError(400, 'GRUPO_DEMASIADO_GRANDE', 'Reduce los días o selecciona menos personas. El máximo es de 1000 asignaciones por programación.')
       }
@@ -272,28 +280,26 @@ async function repeat(actor, input, key, loadOperators) {
   const firstDay = DateTime.fromISO(scheduleInput.dia, { zone: ZONE })
   const operations = Array.from({ length: dias }, (_, offset) => {
     const day = firstDay.plus({ days: offset }).toISODate()
-    return (recipients ?? [scheduleInput.asignadoA]).map(asignadoA => {
-      const identity = recipients
-        ? { grupoId: series._id, diaOriginalGrupo: day, responsableOriginalGrupo: asignadoA }
-        : { serieId: series._id, diaOriginalSerie: day }
-      const plan = planFields({ ...scheduleInput, dia: day, asignadoA })
-      return {
-        updateOne: {
-          filter: identity,
-          update: {
-            $setOnInsert: {
-              ...identity, ...plan, ...master, area: scheduleInput.area, referencia: scheduleInput.referencia,
-              estado: 'pendiente', origen: dias > 1 ? 'rutina' : 'programada', creadoPor: actor.id,
-              createdAt: series.createdAt, updatedAt: series.createdAt,
-              eventos: [event(actor, 'programada', series.createdAt)],
-            },
+    const identity = recipients
+      ? { grupoId: series._id, diaOriginalGrupo: day }
+      : { serieId: series._id, diaOriginalSerie: day }
+    const plan = planFields({ ...scheduleInput, dia: day, asignadoA: recipients?.length === 1 ? recipients[0] : recipients ?? scheduleInput.asignadoA })
+    return {
+      updateOne: {
+        filter: identity,
+        update: {
+          $setOnInsert: {
+            ...identity, ...plan, ...master, area: scheduleInput.area, referencia: scheduleInput.referencia,
+            estado: 'pendiente', origen: dias > 1 ? 'rutina' : 'programada', creadoPor: actor.id,
+            createdAt: series.createdAt, updatedAt: series.createdAt,
+            eventos: [event(actor, 'programada', series.createdAt)],
           },
-          upsert: true,
-          timestamps: false,
         },
-      }
-    })
-  }).flat()
+        upsert: true,
+        timestamps: false,
+      },
+    }
+  })
 
   try {
     await Actividad.bulkWrite(operations, { ordered: false })
@@ -313,7 +319,7 @@ async function startOwn(actor, input, origin) {
   const record = await Actividad.create({
     ...activity, area: input.area, referencia: input.referencia, nota: input.nota,
     origen: origin, dia: today(), asignadoA: actor.id, creadoPor: actor.id,
-    estado: 'en_curso', primerInicioEn: now, tramoInicioEn: now, referenciaTiempo,
+    estado: 'en_curso', primerInicioEn: now, tramoInicioEn: now, iniciadaPor: actor.id, referenciaTiempo,
     eventos: [event(actor, origin === 'imprevista' ? 'inicio_imprevisto' : 'iniciada', now)],
   })
   return output(record)
@@ -323,10 +329,11 @@ async function reschedule(actor, id, input, loadOperators) {
   const record = await visible(actor, id, 'gestionar')
   requireSinSolicitudCancelacion(record)
   if (record.estado !== 'pendiente') throw conflict('Solo se puede reprogramar una actividad pendiente.')
-  await requireOperator(loadOperators, record.area, input.asignadoA)
+  const asignadoA = input.destino ? await resolveTeam(loadOperators, record.area, input.destino) : input.asignadoA
+  if (!input.destino) await requireOperator(loadOperators, record.area, asignadoA)
   requireFutureSchedule(input)
-  const plan = planFields(input)
-  if (record.asignadoA === plan.asignadoA && record.dia === plan.dia && record.horaAviso === plan.horaAviso) {
+  const plan = planFields({ ...input, asignadoA: Array.isArray(asignadoA) && asignadoA.length === 1 ? asignadoA[0] : asignadoA })
+  if (JSON.stringify(record.asignadoA) === JSON.stringify(plan.asignadoA) && record.dia === plan.dia && record.horaAviso === plan.horaAviso) {
     delete plan.aviso
   }
   const prior = {
@@ -336,7 +343,7 @@ async function reschedule(actor, id, input, loadOperators) {
 }
 
 async function start(actor, id) {
-  const record = await visible(actor, id, 'operar')
+  const record = await visible(actor, id, 'ejecutar')
   requireSinSolicitudCancelacion(record)
   if (record.estado === 'en_curso') return output(record)
   if (record.estado !== 'pendiente' && record.estado !== 'pausada') {
@@ -347,7 +354,10 @@ async function start(actor, id) {
     throw conflict('El turno de esta actividad aún no llega. Solicite una reprogramación si debe adelantarla.')
   }
   const changes = { estado: 'en_curso', primerInicioEn: record.primerInicioEn || now, tramoInicioEn: now, aviso: null }
-  if (!record.primerInicioEn) changes.referenciaTiempo = await referencias.snapshot(record, now)
+  if (!record.primerInicioEn) {
+    changes.iniciadaPor = actor.id
+    changes.referenciaTiempo = await referencias.snapshot(record, now)
+  }
   return output(await apply(record, changes, event(actor, record.estado === 'pausada' ? 'reanudada' : 'iniciada', now)))
 }
 
@@ -407,7 +417,7 @@ async function resolverCancelacion(actor, id, { solicitudId, decision, motivo })
   const record = await visible(actor, id, 'gestionar')
   requireArea(actor, record.area, ['Administrar'])
   const solicitud = record.solicitudCancelacion
-  if (record.asignadoA === actor.id || solicitud?.solicitadaPor === actor.id) throw conflict('Otro administrador debe resolver esta solicitud.')
+  if (responsables(record.asignadoA).includes(actor.id) || solicitud?.solicitadaPor === actor.id) throw conflict('Otro administrador debe resolver esta solicitud.')
   if (solicitud?.id !== solicitudId) throw conflict('La solicitud ya cambió.')
   const aprobada = decision === 'aprobar'
   const estado = aprobada ? 'aprobada' : 'rechazada'
@@ -429,12 +439,12 @@ async function resolverCancelacion(actor, id, { solicitudId, decision, motivo })
 async function undo(actor, id) {
   const record = await visible(actor, id, 'operar')
   const now = new Date()
-  if (record.estado !== 'en_curso' ||
+  if ((record.iniciadaPor && record.iniciadaPor !== actor.id) || record.estado !== 'en_curso' ||
       !record.tramoInicioEn || +record.tramoInicioEn !== +record.primerInicioEn ||
       record.milisegundosEfectivos !== 0 || +now - +record.tramoInicioEn > 30000) {
     throw conflict('Este inicio ya no se puede deshacer.')
   }
-  const changes = { estado: 'pendiente', primerInicioEn: null, tramoInicioEn: null, referenciaTiempo: null, aviso: null }
+  const changes = { estado: 'pendiente', iniciadaPor: null, primerInicioEn: null, tramoInicioEn: null, referenciaTiempo: null, aviso: null }
   return output(await apply(record, changes, event(actor, 'inicio_deshecho', now, { datos: { inicio: record.primerInicioEn } })))
 }
 
@@ -455,7 +465,7 @@ async function snooze(actor, id, input) {
 }
 
 async function close(actor, id, input) {
-  const record = await visible(actor, id, 'operar')
+  const record = await visible(actor, id, 'ejecutar')
   requireSinSolicitudCancelacion(record)
   if (['evidencia_pendiente', 'realizada'].includes(record.estado)) {
     if ((input.cantidad ?? null) !== record.cantidad || input.resultado !== record.resultado) {
@@ -473,7 +483,7 @@ async function close(actor, id, input) {
   }
   const now = new Date()
   return output(await apply(record, {
-    estado: 'evidencia_pendiente', cierreEn: now, tramoInicioEn: null, aviso: null,
+    estado: 'evidencia_pendiente', cerradaPor: actor.id, cierreEn: now, tramoInicioEn: null, aviso: null,
     milisegundosEfectivos: effective(record, now), cantidad: input.cantidad ?? null,
     resultado: input.resultado,
   }, event(actor, 'cierre_pendiente_de_foto', now)))

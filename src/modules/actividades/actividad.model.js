@@ -50,7 +50,17 @@ const schema = new Schema({
   dia: { type: String, required: true },
   hora: { type: String, default: null },
   horaAviso: { type: String, default: null },
-  asignadoA: { type: String, default: null },
+  // Se conserva el índice único de actividades en curso. MongoDB indexa cada integrante del arreglo.
+  asignadoA: {
+    type: Schema.Types.Mixed, default: null,
+    validate: value => value == null || (responsables(value).length > 0 &&
+      responsables(value).every(id => typeof id === 'string' && id.length > 0)),
+  },
+  compartidaEn: Schema.Types.ObjectId,
+  grupoConsolidado: { type: Boolean, select: false },
+  iniciadaPor: String,
+  cerradaPor: String,
+  finalizadaPor: String,
   referencia: {
     type: new Schema({
       tipo: { type: String, enum: ['lote', 'entrada', 'alistamiento', 'salida'], required: true },
@@ -116,4 +126,8 @@ schema.index({ area: 1, 'solicitudCancelacion.estado': 1, updatedAt: -1 })
 schema.index({ maestraId: 1, estado: 1, cierreEn: -1 })
 schema.index({ estado: 1, 'aviso.estado': 1, 'aviso.intentoDesde': 1 })
 
-module.exports = { Actividad: model('ActividadBodega', schema, 'actividades'), states }
+function responsables(value) {
+  return Array.isArray(value) ? value : value ? [value] : []
+}
+
+module.exports = { responsables, Actividad: model('ActividadBodega', schema, 'actividades'), states }

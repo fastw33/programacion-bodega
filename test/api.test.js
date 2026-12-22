@@ -42,6 +42,7 @@ const tokens = {
   supervisor: token('supervisor', { programacionBodegaSupervisor: true }),
   operator: token('operador', { programacionBodegaOperador: true }),
   other: token('otro', { programacionBodegaOperador: true }),
+  outsider: token('sin-asignar', { programacionBodegaOperador: true }),
   limited: token('limite', { programacionBodegaOperador: true }),
   services: token('servicios', { programacionServiciosGeneralesOperador: true }),
 }
@@ -187,7 +188,7 @@ test('envía el aviso automático a la hora prevista en Colombia', async () => {
       area: 'bodega', maestraId: item._id, dia, hora: '16:00',
       destino: { tipo: 'seleccion', personas: ['otro', 'tercero'] },
     }, 201, { 'Idempotency-Key': 'avisos-automaticos-equipo' })
-    assert.equal(group.total, 2)
+    assert.equal(group.total, 1)
 
     const send = createNotifications({
       NOTIFICATIONS_URL: `http://127.0.0.1:${notifications.address().port}/tikets/notifications/system`,
@@ -518,7 +519,7 @@ test('permite iniciar directamente desde la maestra, con asignación propia y si
   await post(route(activity._id) + '/deshacer-inicio', 'services')
 })
 
-test('programa una copia por operador habilitado, conserva el equipo al reintentar y separa la ejecución', async () => {
+test('comparte una ejecución, evidencia y aviso por fecha entre todos los operadores asignados', async () => {
   const item = await master('Cargue en equipo')
   const body = { area: 'bodega', maestraId: item._id, dia: today(), hora: '23:59', destino: { tipo: 'equipo' } }
   const headers = { 'Idempotency-Key': 'cargue-bodega-dia' }
@@ -530,29 +531,46 @@ test('programa una copia por operador habilitado, conserva el equipo al reintent
     post(endpoint, 'supervisor', body, 201, headers),
   ])
   assert.deepEqual(repeated, group)
-  assert.equal(group.total, 3)
-  const records = await Actividad.find({ grupoId: group.grupoId }).sort({ asignadoA: 1 })
-  assert.deepEqual(records.map(row => row.asignadoA), ['operador', 'otro', 'tercero'])
-  assert.equal(new Set(records.map(row => row.aviso.id)).size, 3)
-  assert.ok(records.every(row => row.horaAviso === '23:59'))
-  const [operator, other] = records
-  const own = await call('/api/actividades?area=bodega&soloMias=true', 200, { role: 'operator' })
-  assert.deepEqual(own.filter(row => row.grupoId === group.grupoId).map(row => row._id), [operator.id])
-  await post(`${route(other.id)}/inicio`, 'operator', undefined, 404)
-  await post(`${route(operator.id)}/inicio`, 'operator')
-  await post(`${route(other.id)}/inicio`, 'other')
-  await post(`${route(operator.id)}/cierre`, 'operator', {})
-  assert.equal((await call(route(other.id), 200, { role: 'other' })).estado, 'en_curso')
-  assert.equal((await call(route(operator.id), 200, { role: 'operator' })).estado, 'evidencia_pendiente')
+  assert.equal(group.total, 1)
+  assert.equal(group.personas, 3)
+  const records = await Actividad.find({ grupoId: group.grupoId })
+  assert.equal(records.length, 1)
+  const [task] = records
+  assert.deepEqual(task.asignadoA, ['operador', 'otro', 'tercero'])
+  assert.equal(task.horaAviso, '23:59')
+  const id = route(task.id)
+  for (const role of ['operator', 'other']) {
+    const own = await call('/api/actividades?area=bodega&soloMias=true', 200, { role })
+    assert.deepEqual(own.filter(row => row.grupoId === group.grupoId).map(row => row._id), [task.id])
+  }
+  await post(id + '/inicio', 'outsider', undefined, 404)
+  const inicio = await post(id + '/inicio', 'operator')
+  assert.equal(inicio.iniciadaPor, 'operador')
+  assert.equal((await post(id + '/inicio', 'other')).primerInicioEn, inicio.primerInicioEn)
+  await post(id + '/deshacer-inicio', 'other', undefined, 409)
+  const extra = await schedule(item._id, { asignadoA: 'otro', dia: today() })
+  await post(route(extra._id) + '/inicio', 'supervisor', undefined, 409)
+  const consulta = await call('/api/actividades/seguimiento?estado=en_curso&responsable=otro&buscar=Cargue', 200, { role: 'supervisor' })
+  assert.equal(consulta.total, 1)
+  assert.deepEqual(consulta.actividades[0].asignadoA, task.asignadoA)
+  assert.ok(consulta.responsables.includes('tercero'))
+  await post(id + '/cierre', 'other', {})
+  assert.equal((await call(id, 200, { role: 'operator' })).estado, 'evidencia_pendiente')
+  const bytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#22aa55' } }).png().toBuffer()
+  await call(id + '/evidencia', 404, { role: 'outsider', method: 'PUT', body: photo(bytes) })
+  const done = await call(id + '/evidencia', 200, { role: 'other', method: 'PUT', body: photo(bytes) })
+  assert.equal(done.estado, 'realizada')
+  assert.equal(done.finalizadaPor, 'otro')
+  assert.equal((await call(id, 200, { role: 'operator' })).cierreEn, done.cierreEn)
 
   roster = ['operador', 'otro', 'nuevo']
   try {
     assert.deepEqual(await post(endpoint, 'supervisor', body, 201, headers), group)
-    assert.equal(await Actividad.countDocuments({ grupoId: group.grupoId }), 3)
+    assert.equal(await Actividad.countDocuments({ grupoId: group.grupoId }), 1)
     const selection = await post(endpoint, 'supervisor', {
       ...body, dias: 2, destino: { tipo: 'seleccion', personas: ['otro', 'operador'] },
     }, 201, { 'Idempotency-Key': 'cargue-seleccion-repetida' })
-    assert.equal(selection.total, 4)
+    assert.equal(selection.total, 2)
     assert.equal(await Actividad.countDocuments({ grupoId: selection.grupoId, asignadoA: 'nuevo' }), 0)
   } finally {
     roster = ['operador', 'otro', 'tercero']
@@ -1316,4 +1334,59 @@ test('el operador solicita la cancelación y otro administrador decide sin perde
   } finally {
     await Actividad.deleteOne({ _id: activity._id })
   }
+})
+
+test('el supervisor inicia y finaliza con cantidad y foto sin estar asignado, gerencia solo consulta', async () => {
+  const item = await master('Embalaje supervisado', 'cajas')
+  const task = await schedule(item._id)
+  const id = route(task._id)
+  const body = { dia: today(), hora: '23:59', destino: { tipo: 'seleccion', personas: ['operador', 'otro'] } }
+  const editada = await call(id + '/programacion', 200, { method: 'PATCH', role: 'supervisor', body })
+  assert.deepEqual(editada.asignadoA, body.destino.personas)
+  const gerente = token('gerente', { programacionBodegaGerencia: true })
+  const externo = token('externo', { programacionServiciosGeneralesSupervisor: true })
+  for (const bearer of [gerente, externo]) {
+    await call(id + '/inicio', 404, { method: 'POST', bearer })
+  }
+  const started = await post(id + '/inicio', 'supervisor')
+  assert.equal(started.iniciadaPor, 'supervisor')
+  await post(id + '/cierre', 'supervisor', {}, 400)
+  await post(id + '/cierre', 'supervisor', { cantidad: 10 })
+  const bytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#22aa55' } }).png().toBuffer()
+  await call(id + '/evidencia', 200, { role: 'supervisor', method: 'PUT', body: photo(bytes) })
+  const done = await call(id, 200, { role: 'other' })
+  assert.equal(done.estado, 'realizada')
+  assert.equal(done.finalizadaPor, 'supervisor')
+  assert.equal(done.cantidad, 10)
+  assert.deepEqual(done.eventos.slice(-3).map(event => event.actor), Array(3).fill('supervisor'))
+  const grupo = encodeURIComponent(JSON.stringify(['bodega', 'maestra', item._id]))
+  const datos = await call(`/api/rendimiento/datos?desde=${today()}&hasta=${today()}&actividad=${grupo}`, 200, { role: 'supervisor' })
+  assert.equal(datos.resumen.realizadas, 1)
+  assert.equal(datos.personas.length, 2)
+  assert.ok(datos.personas.every(persona => persona.realizadas === 1))
+})
+
+test('consolida grupos pendientes anteriores sin borrar las copias ni mezclar días o trabajos intervenidos', async () => {
+  const { consolidarPendientes } = require('../src/modules/actividades/consolidarPendientes')
+  const item = await master('Pendientes anteriores')
+  const grupoId = new mongoose.Types.ObjectId()
+  const dia = today()
+  const base = { area: 'bodega', dia, diaOriginalGrupo: dia, grupoId, maestraId: item._id, nombre: item.nombre,
+    origen: 'programada', estado: 'pendiente', creadoPor: 'supervisor' }
+  const [original, copia] = await Actividad.insertMany(['operador', 'otro'].map(asignadoA => ({
+    ...base, asignadoA, responsableOriginalGrupo: asignadoA,
+  })))
+  const manana = DateTime.fromISO(dia).plus({ days: 1 }).toISODate()
+  await Actividad.insertMany(['operador', 'otro'].map((asignadoA, revision) => ({
+    ...base, dia: manana, diaOriginalGrupo: manana, asignadoA, revision, responsableOriginalGrupo: asignadoA,
+  })))
+  await consolidarPendientes()
+  await consolidarPendientes()
+  assert.equal(await Actividad.countDocuments({ grupoId }), 4)
+  assert.equal(await Actividad.countDocuments({ grupoId, compartidaEn: null }), 3)
+  const alias = await call(route(copia.id), 200, { role: 'other' })
+  assert.equal(alias._id, original.id)
+  assert.deepEqual(alias.asignadoA, ['operador', 'otro'])
+  const consulta = await call('/api/actividades/seguimiento?buscar=Pendientes%20anteriores', 200, { role: 'supervisor' })
+  assert.equal(consulta.total, 1)
 })

@@ -19,7 +19,7 @@ Los permisos son booleanos en el objeto `permisos` de WMS:
 | Bodega | `programacionBodega` |
 | Servicios Generales | `programacionServiciosGenerales` |
 
-Cada prefijo acepta los sufijos `Operador`, `Supervisor`, `Administrar` y `Gerencia`. Por ejemplo, `programacionBodegaOperador: true` permite operar las asignaciones propias de Bodega. `Administrar` gestiona la maestra y el plan. `Supervisor` programa para su área. `Gerencia` consulta actividades del área. `esAdmin: true` habilita los permisos de ambas áreas. Las acciones sobre el cronómetro requieren que la persona autenticada sea la asignada. `GET /api/mi-perfil` devuelve las áreas y roles habilitados.
+Cada prefijo acepta los sufijos `Operador`, `Supervisor`, `Administrar` y `Gerencia`. Por ejemplo, `programacionBodegaOperador: true` permite operar las asignaciones propias de Bodega. `Administrar` gestiona la maestra y el plan. `Supervisor` programa para su área. `Gerencia` consulta actividades del área. `esAdmin: true` habilita los permisos de ambas áreas. Cualquier operador asignado puede iniciar, pausar o cerrar la actividad compartida. Supervisión y administración del área pueden iniciar, reanudar y finalizar con evidencia en nombre del equipo. `GET /api/mi-perfil` devuelve las áreas y roles habilitados.
 
 ## Rutas principales
 
@@ -29,6 +29,7 @@ Cada prefijo acepta los sufijos `Operador`, `Supervisor`, `Administrar` y `Geren
 | Editar o desactivar un tipo | `PATCH /api/maestras/:id` |
 | Consultar Mi turno, filtrar por fecha y ver historial | `GET /api/actividades?area=bodega&soloMias=true`, `GET /api/actividades/:id` |
 | Programar y asignar | `POST /api/actividades`, `PATCH /api/actividades/:id/programacion` |
+| Programar para varias personas o todo el equipo | `POST /api/actividades/grupos` con `Idempotency-Key` |
 | Repetir durante varios días | `POST /api/actividades/series` con `Idempotency-Key` |
 | Iniciar una actividad elegida por el operador | `POST /api/actividades/directas` |
 | Registrar e iniciar un imprevisto | `POST /api/actividades/imprevistas` |
@@ -39,7 +40,11 @@ Cada prefijo acepta los sufijos `Operador`, `Supervisor`, `Administrar` y `Geren
 | Descargar la foto autorizada | `GET /api/actividades/:id/evidencia` |
 | Consultar el tablero y las revisiones | `GET /api/rendimiento/datos`, `GET /api/rendimiento/revisiones` |
 
-Al programar, el campo `dia` usa `YYYY-MM-DD` en hora de Colombia. `hora` puede ser nula para trabajo durante el día y `horaAviso` puede fijarse en `HH:mm`. La asignación usa el `id_personal` de Genika. Una serie recibe `dias` entre 2 y 90 y genera una ocurrencia por fecha. Para reintentar la creación de la misma serie, conserve el encabezado y el cuerpo originales.
+Al programar, el campo `dia` usa `YYYY-MM-DD` en hora de Colombia. La fecha y la hora deben estar en el futuro. El aviso se programa automáticamente a la hora prevista. La asignación usa el `id_personal` de Genika. Una serie recibe `dias` entre 2 y 90 y genera una ocurrencia por fecha. Para reintentar la creación de la misma serie, conserve el encabezado y el cuerpo originales.
+
+Una asignación grupal usa `destino` con `tipo: "equipo"` o `tipo: "seleccion"` y una lista `personas`. Se guarda una actividad por fecha. En la respuesta de creación, `total` cuenta actividades y `personas` cuenta destinatarios. El campo `asignadoA` de cada actividad contiene un identificador individual o un arreglo de identificadores. El índice único de actividades en curso abarca a cada integrante. La ejecución se cuenta una vez en el resumen y una vez por integrante en el rendimiento personal. Las ejecuciones en equipo quedan fuera de las muestras de calibración individual.
+
+Al arrancar, la API consolida las copias antiguas de un grupo y fecha original solo si siguen pendientes y sin intervenciones. Conserva las copias como enlaces al registro común para los avisos existentes. Los grupos con ejecuciones, cambios de programación o cancelaciones previas conservan sus registros independientes.
 
 La interfaz debe enviar `POST /cierre` al capturar la foto. El servidor guarda ese instante y deja el estado en `evidencia_pendiente`. La interfaz envía después una sola imagen en el campo multipart `foto`. Al guardar la foto, el estado cambia a `realizada`. Se puede reintentar el envío sobre la misma actividad. Si la maestra define una unidad, el cierre recibe `cantidad`. Un aplazamiento recibe `minutos` y `motivo`, con `detalle` obligatorio cuando el motivo es `otro`.
 

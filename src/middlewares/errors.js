@@ -7,6 +7,9 @@ function handleError(error, req, res, next) {
   let failure = error
 
   if (error.code === 11000) failure = conflict('La operación no se puede aplicar porque existe otro registro activo o equivalente.')
+  if (error.code === 11000 && error.keyPattern?.asignadoA) {
+    failure = conflict('Al menos una persona asignada ya tiene una actividad en curso. Debe pausarla o finalizarla antes de iniciar otra.')
+  }
   if (error.type === 'entity.parse.failed') failure = new HttpError(400, 'JSON_INVALIDO', 'El cuerpo de la solicitud debe ser JSON válido.')
   if (error.type === 'encoding.unsupported' || error.type === 'charset.unsupported') {
     failure = new HttpError(415, 'CODIFICACION_INCOMPATIBLE', 'La solicitud usa una codificación no admitida.')

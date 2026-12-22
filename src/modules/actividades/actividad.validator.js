@@ -17,20 +17,24 @@ const plan = {
 const base = { area, maestraId: objectId, referencia: reference.optional() }
 
 const schedule = z.strictObject({ ...base, ...plan })
-const reschedule = z.strictObject(plan)
+const destino = z.discriminatedUnion('tipo', [
+  z.strictObject({ tipo: z.literal('equipo') }),
+  z.strictObject({
+    tipo: z.literal('seleccion'),
+    personas: z.array(personalId).min(2).max(100).transform(ids => [...new Set(ids)].sort())
+      .refine(ids => ids.length >= 2),
+  }),
+])
+const reschedule = z.union([
+  z.strictObject(plan),
+  z.strictObject({ dia: plan.dia, hora: plan.hora, horaAviso: plan.horaAviso, nota: plan.nota, destino }),
+])
 const repeat = z.strictObject({ ...base, ...plan, dias: z.number().int().min(2).max(90) })
 const group = z.strictObject({
   ...base,
   dia: plan.dia, hora: plan.hora, horaAviso: plan.horaAviso, nota: plan.nota,
   dias: z.number().int().min(1).max(90).default(1),
-  destino: z.discriminatedUnion('tipo', [
-    z.strictObject({ tipo: z.literal('equipo') }),
-    z.strictObject({
-      tipo: z.literal('seleccion'),
-      personas: z.array(personalId).min(2).max(100).transform(ids => [...new Set(ids)].sort())
-        .refine(ids => ids.length >= 2),
-    }),
-  ]),
+  destino,
 })
 const idempotency = z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/)
 const spontaneous = z.strictObject({

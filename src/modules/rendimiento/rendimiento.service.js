@@ -1,6 +1,6 @@
 const { randomUUID } = require('node:crypto')
 const { DateTime } = require('luxon')
-const { Actividad } = require('../actividades/actividad.model')
+const { Actividad, responsables } = require('../actividades/actividad.model')
 const actividades = require('../actividades/actividad.service')
 const { can, requireArea } = require('../../middlewares/auth')
 const { areas, today, ZONE } = require('../../shared/validation')
@@ -16,7 +16,7 @@ async function miDia(actor, { dia = today(), pagina, limite }) {
   const fecha = DateTime.fromISO(dia, { zone: ZONE })
   const inicio = fecha.toJSDate()
   const fin = fecha.plus({ days: 1 }).toJSDate()
-  const personal = { asignadoA: actor.id, area: { $in: permitidas } }
+  const personal = { compartidaEn: null, asignadoA: actor.id, area: { $in: permitidas } }
   const [registros, exigibles, cumplidas] = await Promise.all([
     Actividad.find({ ...personal, estado: 'realizada', $or: [
       { cierreEn: { $gte: inicio, $lt: fin } }, { dia, cierreEn: null },
@@ -71,7 +71,7 @@ async function solicitada(actor, id, input) {
 
 async function supervisada(actor, id) {
   const registro = await actividades.visible(actor, id, 'gestionar')
-  if (registro.asignadoA === actor.id) throw conflict('Otra persona de supervisión debe revisar esta actividad.')
+  if (responsables(registro.asignadoA).includes(actor.id)) throw conflict('Otra persona de supervisión debe revisar esta actividad.')
   if (registro.estado !== 'realizada') throw conflict('La actividad sigue abierta.')
   return registro
 }
@@ -145,18 +145,18 @@ async function bandeja(actor, { area, pagina, limite }) {
     Actividad.countDocuments(filtro),
     Actividad.find(filtro).sort({ updatedAt: -1, _id: -1 }).skip((pagina - 1) * limite).limit(limite),
   ])
-  const personas = [...new Set(registros.map(row => row.asignadoA).filter(Boolean))]
+  const personas = [...new Set(registros.flatMap(row => responsables(row.asignadoA)))]
   const desde = new Date(Date.now() - 7 * 86400000)
   const correccion = { tipo: 'correccion_solicitada', fecha: { $gte: desde } }
   const frecuencia = personas.length ? await Actividad.aggregate([
     { $match: { area, asignadoA: { $in: personas }, eventos: { $elemMatch: correccion } } },
     { $unwind: '$eventos' }, { $match: { 'eventos.tipo': correccion.tipo, 'eventos.fecha': correccion.fecha } },
-    { $group: { _id: '$asignadoA', total: { $sum: 1 } } },
+    { $group: { _id: '$eventos.actor', total: { $sum: 1 } } },
   ]) : []
   const totales = new Map(frecuencia.map(row => [row._id, row.total]))
   return {
     total, revisiones: registros.map(row => ({
-      ...actividades.output(row), motivos: motivosRevision(row, corte, puedeValidarCancelacion), solicitudesRecientes: totales.get(row.asignadoA) ?? 0,
+      ...actividades.output(row), motivos: motivosRevision(row, corte, puedeValidarCancelacion), solicitudesRecientes: totales.get(row.correccionTiempo?.solicitadaPor ?? row.asignadoA) ?? 0,
     })),
   }
 }

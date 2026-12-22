@@ -4,6 +4,7 @@ const { Actividad } = require('./actividad.model')
 const MAX_ATTEMPTS = 5
 const avisoPendiente = {
   estado: 'pendiente',
+  compartidaEn: null,
   primerInicioEn: null,
   cierreEn: null,
   'solicitudCancelacion.estado': { $ne: 'pendiente' },
