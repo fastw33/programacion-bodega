@@ -16,7 +16,7 @@ function createNotifications(config) {
         to_ids: responsables(activity.asignadoA),
         type: 'programacion_bodega_recordatorio',
         title: 'Actividad pendiente',
-        body: 'Abre Mi turno para iniciar o aplazar.',
+        body: 'Consulta la actividad en Mi turno.',
         target: {
           type: 'actividad_bodega',
           url: `/programacion-bodega/mi-turno?actividad=${activityId}`,

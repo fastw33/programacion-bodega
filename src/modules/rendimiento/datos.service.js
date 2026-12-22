@@ -1,6 +1,6 @@
 const { DateTime } = require('luxon')
 const { Actividad, responsables } = require('../actividades/actividad.model')
-const { can, requireArea, viewRoles } = require('../../middlewares/auth')
+const { can, requireArea, managers } = require('../../middlewares/auth')
 const { HttpError } = require('../../shared/errors')
 const { areas, today, ZONE } = require('../../shared/validation')
 const { calificacion, rendimiento, tiempoEfectivo } = require('./rendimiento.calculo')
@@ -115,9 +115,9 @@ function registrarGrupo(grupos, clave, actividad) {
 
 async function datosPeriodo(actor, { desde, hasta, hastaPrevisto = hasta, area, responsable, actividad: grupoSeleccionado, minutosJornada },
   consultarHorarios = async () => ({ estado: 'sin_configurar', horarios: new Map() }), consultarPersonal) {
-  const permitidas = areas.filter(nombre => can(actor, nombre, viewRoles))
-  if (!permitidas.length) throw new HttpError(403, 'SIN_PERMISO', 'El tablero requiere permiso de programación.')
-  if (area) requireArea(actor, area, viewRoles)
+  const permitidas = areas.filter(nombre => can(actor, nombre, managers))
+  if (!permitidas.length) throw new HttpError(403, 'SIN_PERMISO', 'Datos requiere permiso de supervisor.')
+  if (area) requireArea(actor, area, managers)
   const hoy = today()
   const primeraFecha = fechaLocal(desde)
   const ultimoCorte = fechaLocal(hasta).plus({ days: 1 })

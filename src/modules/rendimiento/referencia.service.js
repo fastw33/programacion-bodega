@@ -1,13 +1,13 @@
 const Referencia = require('./referencia.model')
 const Maestra = require('../maestras/maestra.model')
 const { Actividad } = require('../actividades/actividad.model')
-const { can } = require('../../middlewares/auth')
+const { can, managers } = require('../../middlewares/auth')
 const { conflict, notFound } = require('../../shared/errors')
 const { tiempoEfectivo } = require('./rendimiento.calculo')
 
 async function maestraSupervisada(actor, id) {
   const maestra = await Maestra.findById(id).lean()
-  if (!maestra || !can(actor, maestra.area, ['Supervisor', 'Administrar'])) throw notFound()
+  if (!maestra || !can(actor, maestra.area, managers)) throw notFound()
   return maestra
 }
 

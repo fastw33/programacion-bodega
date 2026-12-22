@@ -2,16 +2,15 @@ const { randomUUID } = require('node:crypto')
 const { DateTime } = require('luxon')
 const { Actividad, responsables } = require('../actividades/actividad.model')
 const actividades = require('../actividades/actividad.service')
-const { can, requireArea } = require('../../middlewares/auth')
+const { can, requireArea, managers, shiftRoles } = require('../../middlewares/auth')
 const { areas, today, ZONE } = require('../../shared/validation')
 const { conflict, HttpError } = require('../../shared/errors')
 const { CUATRO_HORAS, tiempoEfectivo, esperado, rendimiento, calificacion, motivoAtipico } = require('./rendimiento.calculo')
 
-const gestores = ['Supervisor', 'Administrar']
 
 async function miDia(actor, { dia = today(), pagina, limite }) {
-  const permitidas = areas.filter(area => can(actor, area, ['Operador']))
-  if (!permitidas.length) throw new HttpError(403, 'SIN_PERMISO', 'El rendimiento personal requiere permiso de operador.')
+  const permitidas = areas.filter(area => can(actor, area, shiftRoles))
+  if (!permitidas.length) throw new HttpError(403, 'SIN_PERMISO', 'El rendimiento personal requiere acceso a Mi turno.')
   if (dia > today()) throw new HttpError(400, 'DIA_FUTURO', 'Selecciona hoy o una fecha anterior.')
   const fecha = DateTime.fromISO(dia, { zone: ZONE })
   const inicio = fecha.toJSDate()
@@ -120,9 +119,9 @@ async function tiempoRevisado(actor, id, { motivo }) {
     actividades.event(actor, 'tiempo_revisado', now, { motivo })))
 }
 
-function motivosRevision(row, limite, puedeValidarCancelacion) {
+function motivosRevision(row, limite) {
   const motivos = []
-  if (puedeValidarCancelacion && row.solicitudCancelacion?.estado === 'pendiente') motivos.push('cancelacion')
+  if (row.solicitudCancelacion?.estado === 'pendiente') motivos.push('cancelacion')
   if (row.correccionTiempo?.estado === 'pendiente') motivos.push('correccion')
   if (row.estado === 'realizada' && row.unidad && row.cantidad != null && !row.cantidadValidadaEn) motivos.push('cantidad')
   if (row.anomaliaTiempo && !row.tiempoRevisadoEn) motivos.push(row.anomaliaTiempo)
@@ -131,11 +130,10 @@ function motivosRevision(row, limite, puedeValidarCancelacion) {
 }
 
 async function bandeja(actor, { area, pagina, limite }) {
-  requireArea(actor, area, gestores)
-  const puedeValidarCancelacion = can(actor, area, ['Administrar'])
+  requireArea(actor, area, managers)
   const corte = new Date(Date.now() - CUATRO_HORAS)
   const filtro = { area, $or: [
-    ...(puedeValidarCancelacion ? [{ 'solicitudCancelacion.estado': 'pendiente' }] : []),
+    { 'solicitudCancelacion.estado': 'pendiente' },
     { 'correccionTiempo.estado': 'pendiente' },
     { estado: 'realizada', unidad: { $type: 'string' }, cantidad: { $type: 'number' }, cantidadValidadaEn: null },
     { anomaliaTiempo: { $type: 'string' }, tiempoRevisadoEn: null },
@@ -156,7 +154,7 @@ async function bandeja(actor, { area, pagina, limite }) {
   const totales = new Map(frecuencia.map(row => [row._id, row.total]))
   return {
     total, revisiones: registros.map(row => ({
-      ...actividades.output(row), motivos: motivosRevision(row, corte, puedeValidarCancelacion), solicitudesRecientes: totales.get(row.correccionTiempo?.solicitadaPor ?? row.asignadoA) ?? 0,
+      ...actividades.output(row), motivos: motivosRevision(row, corte), solicitudesRecientes: totales.get(row.correccionTiempo?.solicitadaPor ?? row.asignadoA) ?? 0,
     })),
   }
 }

@@ -19,7 +19,16 @@ Los permisos son booleanos en el objeto `permisos` de WMS:
 | Bodega | `programacionBodega` |
 | Servicios Generales | `programacionServiciosGenerales` |
 
-Cada prefijo acepta los sufijos `Operador`, `Supervisor`, `Administrar` y `Gerencia`. Por ejemplo, `programacionBodegaOperador: true` permite operar las asignaciones propias de Bodega. `Administrar` gestiona la maestra y el plan. `Supervisor` programa para su área. `Gerencia` consulta actividades del área. `esAdmin: true` habilita los permisos de ambas áreas. Cualquier operador asignado puede iniciar, pausar o cerrar la actividad compartida. Supervisión y administración del área pueden iniciar, reanudar y finalizar con evidencia en nombre del equipo. `GET /api/mi-perfil` devuelve las áreas y roles habilitados.
+Los permisos se combinan por área. Se conservan las claves de WMS para los perfiles existentes.
+
+| Sufijo de la clave | Acceso |
+| --- | --- |
+| `Operador` | Mi turno, consulta de asignaciones propias, historial y promedios. Identifica al personal asignable. |
+| `Gerencia` | Programación, consulta de Operación diaria y Agenda. |
+| `Administrar` | Maestras, solo consulta del catálogo. |
+| `Supervisor` | Todos los menús del área, incluido Datos. Puede programar, ejecutar, gestionar maestras y revisar registros. |
+
+Solo Supervisor puede modificar actividades, incluso las propias. La administración global (`esAdmin`) incluye supervisión en todas las áreas. El permiso general de Gestión de Bodega no concede acceso a Programación. Los cambios de permisos se aplican al renovar la sesión de WMS.
 
 ## Rutas principales
 
